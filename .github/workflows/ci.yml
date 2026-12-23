@@ -17,11 +17,22 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      SYN_TEST_SHELLS: all
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Get the shells that people install synonym from
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q && sudo apt-get install -qy fish zsh
+            shellcheck install.sh
+          else
+            brew install --quiet fish
+          fi
       - run: go vet ./...
       - run: go test ./...
 

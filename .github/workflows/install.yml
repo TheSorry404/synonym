@@ -1,0 +1,84 @@
+# Runs the commands that the README tells people to run, on new machines.
+name: install
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Collect the commands
+        run: |
+          grep '/install.sh | sh$' README.md > "$RUNNER_TEMP/sh"
+          grep '/install.fish | source$' README.md > "$RUNNER_TEMP/fish"
+          grep '/install.ps1 | iex$' README.md > "$RUNNER_TEMP/ps1"
+          grep '^curl .*syn.exe' README.md > "$RUNNER_TEMP/cmd.cmd"
+          wc -l "$RUNNER_TEMP"/{sh,fish,ps1,cmd.cmd}
+          # The address of the latest release can take a moment to change.
+          while
+            latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/${{ github.repository }}/releases/latest)
+            [ "$GITHUB_REF_TYPE" = tag ] && [ "${latest##*/}" != "$GITHUB_REF_NAME" ]
+          do sleep 2; done
+          echo "want=synonym ${latest##*/}" | tee -a "$GITHUB_ENV"
+
+      - name: Linux
+        if: runner.os == 'Linux'
+        run: |
+          fresh="env -i HOME=$HOME SHELL=/bin/bash PATH=/usr/bin:/bin"
+          $fresh sh "$RUNNER_TEMP/sh"
+          test "$($fresh bash -ic 'syn version')" = "$want"
+          sudo sh "$RUNNER_TEMP/sh"
+          test "$(/usr/local/bin/syn version)" = "$want"
+          sed 's/curl -fsSL/wget -qO-/' "$RUNNER_TEMP/sh" > "$RUNNER_TEMP/wget"
+          cat > "$RUNNER_TEMP/try" <<'END'
+          set -e
+          if command -v curl; then
+            sh /try/sh
+          else
+            command -v wget || { apt-get update -qq && apt-get install -qqy --no-install-recommends wget ca-certificates >/dev/null; }
+            sh /try/wget
+          fi
+          test "$(syn version)" = "$want"
+          END
+          for image in ubuntu:22.04 debian:stable-slim fedora alpine; do
+            echo "::group::$image, as root"
+            docker run --rm -v "$RUNNER_TEMP:/try:ro" -e want="$want" "$image" sh /try/try
+            echo ::endgroup::
+          done
+
+      - name: macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install --quiet fish
+          fresh="env -i HOME=$HOME SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin"
+          $fresh sh "$RUNNER_TEMP/sh"
+          test "$($fresh zsh -lic 'syn version')" = "$want"
+          rm ~/.local/bin/syn
+          fish=$(command -v fish)
+          $fresh "$fish" -c "source '$RUNNER_TEMP/fish'; syn version"
+          test "$($fresh "$fish" -c 'syn version')" = "$want"
+
+      - name: Windows
+        if: runner.os == 'Windows'
+        run: |
+          stored='$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")'
+          for shell in powershell pwsh; do
+            $shell -NoProfile -Command "$(cat "$RUNNER_TEMP/ps1"); if ((syn version) -ne '$want') { exit 1 }"
+            $shell -NoProfile -Command "$stored; if ((syn version) -ne '$want') { exit 1 }"
+          done
+          mkdir -p "$LOCALAPPDATA/Microsoft/WindowsApps"
+          sed -i 's/$/\r/' "$RUNNER_TEMP/cmd.cmd"
+          PATH="$(cygpath "$SYSTEMROOT")/System32:$PATH" cmd //c "$(cygpath -w "$RUNNER_TEMP/cmd.cmd")"
+          test "$("$LOCALAPPDATA/Microsoft/WindowsApps/syn.exe" version)" = "$want"

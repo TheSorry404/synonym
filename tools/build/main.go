@@ -3,7 +3,7 @@
 // that it can install itself there.
 //
 //	go run ./tools/build               a program for this machine, in bin/
-//	go run ./tools/build -all          archives for all systems, in dist/
+//	go run ./tools/build -all          everything for a release, in dist/
 //	go run ./tools/build -for linux/amd64    only able to install itself there,
 //	                                         which is quicker to build
 package main
@@ -83,6 +83,11 @@ func main() {
 	})
 	sort.Strings(sums)
 	check(os.WriteFile("dist/SHA256SUMS", []byte(strings.Join(sums, "")), 0o644))
+	for _, name := range []string{"install.sh", "install.fish", "install.ps1"} {
+		script, err := os.ReadFile(name)
+		check(err)
+		check(os.WriteFile(filepath.Join("dist", name), script, 0o644))
+	}
 }
 
 func check(err error) {

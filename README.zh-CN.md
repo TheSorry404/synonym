@@ -47,22 +47,47 @@ Running syn.yml on example.com
 
 ## 安装
 
-到 [Releases](https://github.com/TheSorry404/synonym/releases/latest) 下载对应你电脑的程序，只有一个文件。
-
-**Windows**：解压 `synonym-windows-amd64.zip`，把 `syn.exe` 放到 `PATH` 里的任意一个文件夹。
-
-**Linux 和 macOS**（把 `linux-amd64` 换成 `linux-arm64`；较新的 Mac 用 `darwin-arm64`，较老的用 `darwin-amd64`）：
+**Linux 和 macOS：**
 
 ```sh
-curl -L https://github.com/TheSorry404/synonym/releases/latest/download/synonym-linux-amd64.tar.gz | tar xz
-sudo mv synonym-linux-amd64/syn /usr/local/bin/
+curl -fsSL https://github.com/TheSorry404/synonym/releases/latest/download/install.sh | sh
 ```
 
-服务器上什么都不用装，synonym 会把自己复制过去，放在 `~/.synonym` 里。
+**macOS 和 Linux，用 fish 终端的：**
+
+```fish
+curl -fsSL https://github.com/TheSorry404/synonym/releases/latest/download/install.fish | source
+```
+
+**Windows**，在 PowerShell 里：
+
+```powershell
+irm https://github.com/TheSorry404/synonym/releases/latest/download/install.ps1 | iex
+```
+
+它只为当前用户装一个文件 `syn`，并加进 `PATH`；用 root 运行时会装到 `/usr/local/bin`。以后再跑一遍同样的命令就是更新。要卸载，删掉这个文件和用户目录下的 `.synonym` 文件夹就行。没有 `curl` 的话，把 `curl -fsSL` 换成 `wget -qO-`。
+
+火绒之类的杀毒软件可能会拦下 PowerShell 这一条，因为"下载脚本并直接执行"也是木马常用的手法。不用为此关掉杀毒软件，也不要把 PowerShell 整个加进信任。在命令提示符（`cmd`）里运行下面这条，不执行任何脚本，装到 Windows 本来就在 `PATH` 里的一个文件夹：
+
+```bat
+curl -fLo syn.zip https://github.com/TheSorry404/synonym/releases/latest/download/synonym-windows-amd64.zip && tar -xf syn.zip -C "%LOCALAPPDATA%\Microsoft\WindowsApps" --strip-components 1 synonym-windows-amd64/syn.exe && del syn.zip
+```
+
+也可以到 [Releases](https://github.com/TheSorry404/synonym/releases/latest) 下载对应系统的压缩包，把里面的 `syn` 放进 `PATH` 里的任意一个文件夹。
+
+目前没有 apt、yum 或 snap 包。如果 Ubuntu 提示你 `snap install syn`，那是另一个无关的程序。
+
+**服务器上什么都不用装。** `syn link` 会把 synonym 复制过去，放在 `~/.synonym` 里。如果想在服务器上也能直接敲 `syn`，在那边运行一次：
+
+```sh
+ln -sf ~/.synonym/bin/syn /usr/local/bin/syn
+```
 
 ## 连接两台机器
 
-**能用 ssh 登录的服务器。** 只要 `ssh root@example.com` 能登上去，这个就能用。密钥、`~/.ssh/config`、输密码，都和平时一样。
+你敲 `syn` 的那台会直接连到另一台，中间不经过任何第三方服务。
+
+**能用 ssh 登录的服务器。** 只要 `ssh root@example.com` 能登上去，这个就能用。密钥、`~/.ssh/config`、输密码，都和平时一样。所有数据都走这条 ssh 连接，不需要再开别的端口。
 
 ```sh
 syn link root@example.com:~/blog
@@ -77,7 +102,15 @@ On the other machine, in the folder to sync, run:
     syn join 7-tiger-piano
 ```
 
-配对码只能用一次，十分钟内有效，猜错一次就作废。在同一个网络里，两台机器会自己找到对方；不在的话加上地址：`syn join 203.0.113.7 7-tiger-piano`。配对之后两边靠密钥互相认识，传输全程加密。
+配对码只能用一次，十分钟内有效，猜错一次就作废。在同一个网络里，两台机器会自己找到对方。配对之后两边靠密钥互相认识，传输全程加密。
+
+显示配对码的那台会监听 TCP 7420 端口。要从别的网络连过来，得在它的防火墙（云服务器上叫"安全组"）里放行这个端口，并且填它的公网域名或 IP。`syn pair` 只看得到自己的内网地址，那个地址从外面是连不上的：
+
+```sh
+syn join example.com 7-tiger-piano
+```
+
+如果那台机器有 ssh，用 `syn link` 就不用操心这些。
 
 **任何能打开一个 shell 的东西**，比如容器：
 

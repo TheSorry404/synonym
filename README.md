@@ -56,28 +56,59 @@ something, on either side.
 
 ## Install
 
-Download the program for your computer from the
-[releases](https://github.com/TheSorry404/synonym/releases/latest). It is a
-single file.
-
-**Linux and macOS** (replace `linux-amd64` with `linux-arm64`, `darwin-arm64` for
-newer Macs or `darwin-amd64` for older ones):
+**Linux and macOS:**
 
 ```sh
-curl -L https://github.com/TheSorry404/synonym/releases/latest/download/synonym-linux-amd64.tar.gz | tar xz
-sudo mv synonym-linux-amd64/syn /usr/local/bin/
+curl -fsSL https://github.com/TheSorry404/synonym/releases/latest/download/install.sh | sh
 ```
 
-**Windows**: unpack `synonym-windows-amd64.zip` and put `syn.exe` in a folder
-that is on your `PATH`.
+**macOS and Linux, if you use fish:**
 
-You do not install anything on the server. synonym copies itself there, into
-`~/.synonym`.
+```fish
+curl -fsSL https://github.com/TheSorry404/synonym/releases/latest/download/install.fish | source
+```
+
+**Windows**, in PowerShell:
+
+```powershell
+irm https://github.com/TheSorry404/synonym/releases/latest/download/install.ps1 | iex
+```
+
+This installs a single file, `syn`, for your user and puts it on your `PATH`. If
+root runs it, `syn` goes into `/usr/local/bin`. The same command updates it later. To
+remove synonym, delete that file and the folder `.synonym` in your home folder.
+Without `curl`, use `wget -qO-` in place of `curl -fsSL`.
+
+Antivirus programs may stop scripts that PowerShell downloads and runs, and they
+have good reasons. Do not switch yours off. In the Command Prompt (`cmd`), this works
+without a script. It uses a folder that Windows has on your `PATH` anyway:
+
+```bat
+curl -fLo syn.zip https://github.com/TheSorry404/synonym/releases/latest/download/synonym-windows-amd64.zip && tar -xf syn.zip -C "%LOCALAPPDATA%\Microsoft\WindowsApps" --strip-components 1 synonym-windows-amd64/syn.exe && del syn.zip
+```
+
+Or take the archive for your system from the
+[releases](https://github.com/TheSorry404/synonym/releases/latest) and put `syn`
+into any folder on your `PATH`.
+
+There is no apt, yum or snap package. If Ubuntu suggests `snap install syn`, that is
+a different program.
+
+**You do not install anything on the server.** `syn link` copies synonym there, into
+`~/.synonym`. If you want to type `syn` there, too, run this on it once:
+
+```sh
+ln -sf ~/.synonym/bin/syn /usr/local/bin/syn
+```
 
 ## Connect two machines
 
+The machine you type `syn` on connects directly to the other one. Nothing goes
+through a service in between.
+
 **A server you reach with ssh.** If `ssh root@example.com` works, this does too.
-Your keys, your `~/.ssh/config` and password prompts are used as usual.
+Your keys, your `~/.ssh/config` and password prompts are used as usual. Everything
+goes through that ssh connection, so no other port has to be open.
 
 ```sh
 syn link root@example.com:~/blog
@@ -93,9 +124,19 @@ On the other machine, in the folder to sync, run:
 ```
 
 The code works once and for ten minutes, and a wrong guess voids it. On the same
-network the machines find each other; otherwise add the address:
-`syn join 203.0.113.7 7-tiger-piano`. After that they recognize each other by
-their keys and talk over an encrypted connection.
+network the machines find each other. After that they recognize each other by their
+keys and talk over an encrypted connection.
+
+The machine that showed the code listens on TCP port 7420. To join it from another
+network, open that port in its firewall (cloud providers call it a security group)
+and type its public name or address. `syn pair` can only show the one it has inside
+its own network, which does not work from outside:
+
+```sh
+syn join example.com 7-tiger-piano
+```
+
+If the machine has ssh, `syn link` spares you all of this.
 
 **Anything that can start a shell**, for example a container:
 

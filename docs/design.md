@@ -153,6 +153,8 @@ local network.
   machines, and garbage.
 - In CI, all of it runs on Linux, macOS and Windows, and against a real ssh server
   and a bare Alpine container.
+- The installers run in CI, too, with every shell they know. After a release, the
+  commands from the README are run on new machines.
 
 ## Where things are
 
