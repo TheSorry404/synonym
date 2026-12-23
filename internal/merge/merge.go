@@ -191,6 +191,8 @@ func Merge(base object.Files, ours, theirs Side, opt Options) (*Plan, error) {
 	plan.separate(o, t, toOurs, toTheirs, choose)
 	plan.checkNames(o, toOurs)
 	plan.checkNames(t, toTheirs)
+	fillFolders(o, toOurs)
+	fillFolders(t, toTheirs)
 	plan.ToOurs, plan.ToTheirs = sorted(toOurs), sorted(toTheirs)
 	sort.Slice(plan.Conflicts, func(i, j int) bool { return plan.Conflicts[i].Path < plan.Conflicts[j].Path })
 	sort.Slice(plan.Held, func(i, j int) bool { return plan.Held[i].Path < plan.Held[j].Path })
@@ -347,6 +349,29 @@ func (plan *Plan) separate(o, t *side, toOurs, toTheirs map[string]Change, choos
 	}
 }
 
+// fillFolders drops empty folders from the changes if the side has files in them
+// anyway.
+func fillFolders(s *side, changes map[string]Change) {
+	redundant := func(p string) bool {
+		c, ok := changes[p]
+		return ok && c.Old == nil && c.New != nil && c.New.Mode == object.Dir
+	}
+	any := false
+	for p := range changes {
+		any = any || redundant(p)
+	}
+	if !any {
+		return
+	}
+	for p := range apply(s.Files, changes) {
+		for i := 0; i < len(p); i++ {
+			if p[i] == '/' && redundant(p[:i]) {
+				delete(changes, p[:i])
+			}
+		}
+	}
+}
+
 func entryAfter(files object.Files, changes map[string]Change, p string) *object.Entry {
 	if c, ok := changes[p]; ok {
 		return c.New
@@ -459,6 +484,15 @@ func Agree(base, ours, theirs object.Files) object.Files {
 		}
 		if e != nil {
 			out[p] = *e
+		}
+	}
+	// The result has to be something a folder can hold. Forgetting an entry is
+	// always safe: without a common state nothing is ever deleted.
+	for p := range out {
+		for i := 0; i < len(p); i++ {
+			if p[i] == '/' {
+				delete(out, p[:i])
+			}
 		}
 	}
 	return out

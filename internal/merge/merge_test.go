@@ -2,6 +2,9 @@ package merge
 
 import (
 	"fmt"
+	"math/rand"
+	"path"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -82,6 +85,9 @@ func TestMerge(t *testing.T) {
 		{"file became folder, edited there", "a=1", "a/b=1", "a=2", "!a"},
 		{"file here, folder there", "", "a=1", "a/b=1 a/c=1", "!a"},
 		{"nested clash", "", "a=1", "a/b/c=1", "!a"},
+		{"file became folder here, empty folder there", "a=1", "a/b=1", "a/", ">+a/b"},
+		{"file became empty folder here, folder there", "a=1", "a/", "a/b=1", "<+a/b"},
+		{"emptied there", "a/b=1", "a/b=1", "a/", "<+a <-a/b"},
 	} {
 		plan, err := Merge(files(c.base), Side{Files: files(c.ours)}, Side{Files: files(c.theirs)},
 			Options{Text: func(string, object.Entry, object.Entry, object.Entry) (*object.Entry, error) { return nil, nil }})
@@ -90,6 +96,89 @@ func TestMerge(t *testing.T) {
 		}
 		if got := describe(plan); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestConsistent merges small random folders in which the same names are files,
+// folders and empty folders. Each side must end up with something a folder can
+// hold, and so must the common state. A second sync must find nothing to do.
+func TestConsistent(t *testing.T) {
+	names := []string{"a", "a/b", "a/b/c", "a/d", "x", "x/y"}
+	rng := rand.New(rand.NewSource(1))
+	random := func() object.Files {
+		out := object.Files{}
+		for _, i := range rng.Perm(len(names)) {
+			p := names[i]
+			free := rng.Intn(2) == 0
+			for q := range out {
+				free = free && !strings.HasPrefix(p, q+"/") && !strings.HasPrefix(q, p+"/")
+			}
+			if !free {
+				continue
+			}
+			if out[p] = (object.Entry{Mode: object.File, Hash: object.Hash{byte(1 + rng.Intn(3))}, Size: 1}); rng.Intn(4) == 0 {
+				out[p] = object.EmptyDir
+			}
+		}
+		return out
+	}
+	// after does what applying the changes does.
+	after := func(files object.Files, changes []Change) object.Files {
+		out := files.Clone()
+		for _, c := range changes {
+			if !object.Same(files.Get(c.Path), c.Old) {
+				t.Fatalf("the plan is wrong about what is at %s", c.Path)
+			}
+			if c.New == nil {
+				delete(out, c.Path)
+			} else {
+				out[c.Path] = *c.New
+			}
+		}
+		for _, c := range changes { // a folder that got files is not empty anymore
+			for d := path.Dir(c.Path); d != "." && c.New != nil; d = path.Dir(d) {
+				if out[d] == object.EmptyDir {
+					delete(out, d)
+				}
+			}
+		}
+		return out
+	}
+	check := func(what string, f, base, ours, theirs object.Files) {
+		if _, err := object.Build(f, func(object.Hash, []byte) error { return nil }); err != nil {
+			t.Fatalf("%s: %v\nbase   %v\nours   %v\ntheirs %v", what, err, base.Paths(), ours.Paths(), theirs.Paths())
+		}
+	}
+	runs := 50_000
+	if testing.Short() {
+		runs = 20_000
+	}
+	for range runs {
+		base, ours, theirs := random(), random(), random()
+		choice := Choice(rng.Intn(3))
+		opt := Options{
+			Choose: func(string) Choice { return choice },
+			Text:   func(string, object.Entry, object.Entry, object.Entry) (*object.Entry, error) { return nil, nil },
+		}
+		plan, err := Merge(base, Side{Files: ours}, Side{Files: theirs}, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, h := after(ours, plan.ToOurs), after(theirs, plan.ToTheirs)
+		check("ours", o, base, ours, theirs)
+		check("theirs", h, base, ours, theirs)
+		next := Agree(base, o, h)
+		check("the common state", next, base, ours, theirs)
+		again, err := Merge(next, Side{Files: o}, Side{Files: h}, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !again.Empty() || len(again.Conflicts) != len(plan.Conflicts) || choice != Undecided && len(plan.Conflicts) > 0 {
+			t.Fatalf("not settled: %s, then %s\nbase   %v\nours   %v\ntheirs %v", describe(plan), describe(again), base, ours, theirs)
+		}
+		if len(plan.Conflicts) == 0 && !reflect.DeepEqual(o, h) {
+			t.Fatalf("the sides differ: %s\nbase   %v\nours   %v\ntheirs %v", describe(plan), base, ours, theirs)
 		}
 	}
 }

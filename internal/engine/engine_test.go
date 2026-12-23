@@ -400,6 +400,34 @@ func TestInterruptedMerge(t *testing.T) {
 	}
 }
 
+// TestFileBecameFolder replaces a file with a folder on one side and with an empty
+// folder on the other.
+func TestFileBecameFolder(t *testing.T) {
+	for _, swap := range []bool{false, true} {
+		p := newPair(t)
+		full, empty := p.a, p.b
+		if swap {
+			full, empty = p.b, p.a
+		}
+		write(t, p.a, "e", "a file")
+		p.sync()
+		remove(t, full, "e")
+		write(t, full, "e/f", "inside")
+		remove(t, empty, "e")
+		if err := os.Mkdir(filepath.Join(empty, "e"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if r := p.sync(); len(r.Sent)+len(r.Received) != 1 || len(r.Conflicts) != 0 {
+			t.Errorf("sent %v, received %v, conflicts %v", r.Sent, r.Received, r.Conflicts)
+		}
+		both := map[string]string{"e/f": "inside"}
+		p.want(both, both)
+		if r := p.sync(); len(r.Sent)+len(r.Received) != 0 {
+			t.Errorf("the second sync still did something: sent %v, received %v", r.Sent, r.Received)
+		}
+	}
+}
+
 func TestLargeDeletionNeedsConsent(t *testing.T) {
 	p := newPair(t)
 	for i := range 10 {
