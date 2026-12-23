@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/TheSorry404/synonym/internal/disk"
 	"github.com/TheSorry404/synonym/internal/merge"
 	"github.com/TheSorry404/synonym/internal/object"
 	"github.com/TheSorry404/synonym/internal/scan"
@@ -94,6 +95,7 @@ type applier struct {
 	tmp    string
 	failed map[string]Failure
 	real   map[string]bool // folders known to be real folders, not links
+	each   bool            // flush files one by one instead of all at once
 	mu     sync.Mutex
 }
 
@@ -150,7 +152,16 @@ func (r *Replica) Apply(changes []merge.Change) ([]Failure, error) {
 		return nil, err
 	}
 	defer root.RemoveAll(a.tmp)
+	// New contents have to be on disk before they get their names, and the
+	// names before anyone records that this sync happened. Otherwise a power
+	// failure could leave an empty file that the next sync takes for an edit.
+	a.each = !disk.FlushesAll || len(changes) <= fewFiles
 	a.stageAll(changes)
+	if !a.each {
+		if err := a.flushAll(); err != nil {
+			return nil, err
+		}
+	}
 
 	if deletesFirst(changes, r.Fold) {
 		a.deleteAll(changes)
@@ -158,6 +169,10 @@ func (r *Replica) Apply(changes []merge.Change) ([]Failure, error) {
 	} else {
 		a.placeAll(changes)
 		a.deleteAll(changes)
+	}
+
+	if err := a.flushNames(changes); err != nil {
+		return nil, err
 	}
 
 	if r.Tree, err = r.PutTree(r.Files); err != nil {
@@ -172,6 +187,50 @@ func (r *Replica) Apply(changes []merge.Change) ([]Failure, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, r.Last.Index.Save(r.indexPath())
+}
+
+// fewFiles is how many files are flushed one by one where there is a choice.
+const fewFiles = 16
+
+func (a *applier) flushAll() error {
+	dir, err := a.root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return disk.FlushAll(dir)
+}
+
+// flushNames makes renames and deletions safe. They are recorded in folders.
+func (a *applier) flushNames(changes []merge.Change) error {
+	if !a.each {
+		return a.flushAll()
+	}
+	if runtime.GOOS == "windows" {
+		return nil // folders cannot be flushed; the file system keeps the order
+	}
+	folders := map[string]bool{}
+	for _, c := range changes {
+		folders[path.Dir(c.Path)] = true
+	}
+	if len(folders) > fewFiles {
+		folders = map[string]bool{".": true} // macOS writes out everything older, too
+	}
+	for d := range folders {
+		dir, err := a.root.Open(d)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // the last file in it was deleted
+		}
+		if err != nil {
+			return err
+		}
+		err = disk.Sync(dir)
+		dir.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func reason(err error) string {
@@ -263,6 +322,9 @@ func (a *applier) stage(i int, c merge.Change, only bool) error {
 		// A large file that just arrived can simply be moved.
 		err := os.Rename(a.IncomingPath(c.New.Hash), filepath.Join(a.Root, filepath.FromSlash(a.staged(i))))
 		if err == nil {
+			if err := a.flush(a.staged(i)); err != nil {
+				return err
+			}
 			f, err := a.root.OpenFile(a.staged(i)+"p", os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 			if err != nil {
 				return err
@@ -286,6 +348,9 @@ func (a *applier) stage(i int, c merge.Change, only bool) error {
 	}
 	sum := object.NewHasher(object.Blob)
 	_, err = io.Copy(io.MultiWriter(dst, sum), src)
+	if err == nil && a.each {
+		err = disk.Sync(dst)
+	}
 	if err := errors.Join(err, dst.Close()); err != nil {
 		return err
 	}
@@ -293,6 +358,18 @@ func (a *applier) stage(i int, c merge.Change, only bool) error {
 		return errChanged
 	}
 	return nil
+}
+
+func (a *applier) flush(p string) error {
+	if !a.each {
+		return nil
+	}
+	f, err := a.root.OpenFile(p, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return disk.Sync(f)
 }
 
 // deletesFirst reports whether something new can only be created after something
@@ -511,6 +588,9 @@ func (a *applier) rename(from, to string) error {
 		return err
 	}
 	_, err = io.Copy(dst, src)
+	if err == nil {
+		err = disk.Sync(dst)
+	}
 	if err := errors.Join(err, dst.Close()); err != nil {
 		return err
 	}

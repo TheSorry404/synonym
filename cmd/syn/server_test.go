@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +57,7 @@ func TestServer(t *testing.T) {
 		}
 		sh("rm -rf " + root)
 	})
+	// same compares both sides, except for what this test makes synonym ignore.
 	same := func(when string) {
 		t.Helper()
 		var mine []string
@@ -74,11 +74,21 @@ func TestServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		theirs := strings.Split(sh("cd "+dir+" && find . -type f -exec sha256sum {} +"), "\n")
-		sort.Strings(mine)
-		sort.Strings(theirs)
-		if a, b := strings.Join(mine, "\n"), strings.Join(theirs, "\n"); a != b {
-			t.Fatalf("%s: the two sides differ\nhere:\n%s\nthere:\n%s", when, a, b)
+		theirs := strings.Split(sh("cd "+dir+" && find . -type f ! -path './bin/*' ! -name port ! -name pid -exec sha256sum {} +"), "\n")
+		count := map[string]int{}
+		for _, l := range mine {
+			count[l]++
+		}
+		for _, l := range theirs {
+			count[l]--
+		}
+		for l, n := range count {
+			if n != 0 {
+				t.Errorf("%s: only %s: %s", when, map[int]string{1: "here", -1: "there"}[n], l)
+			}
+		}
+		if t.Failed() {
+			t.FailNow()
 		}
 	}
 	timed := func(what string, args ...string) string {
@@ -136,22 +146,20 @@ func TestServer(t *testing.T) {
 	same("undo and sync again")
 
 	// Kill syncs on the way.
-	killed := 0
-	for round := range 8 {
+	killed, full := 0, time.Duration(0)
+	for round := range 9 {
 		for i := range 40 {
 			here.write(fmt.Sprintf("many/%d/%d", i%4, i), strings.Repeat(fmt.Sprint(round, i), 3000))
 		}
 		sh(fmt.Sprintf("cd %s && mkdir -p up && for i in 1 2 3 4 5 6 7 8 9; do echo %d $i > up/$i; done", dir, round))
-		cmd := here.command()
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Duration(100+round*120) * time.Millisecond)
-		cmd.Process.Kill()
-		if cmd.Wait() != nil {
+		if round > 0 && here.killAfter(full*time.Duration(round)/9) {
 			killed++
 		}
+		start := time.Now()
 		here.syn()
+		if round == 0 {
+			full = time.Since(start)
+		}
 		same(fmt.Sprintf("round %d", round))
 	}
 	t.Logf("%d of 8 syncs were killed on the way", killed)

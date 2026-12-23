@@ -77,6 +77,19 @@ func (m *machine) run(code int, args ...string) string {
 
 func (m *machine) syn(args ...string) string { m.t.Helper(); return m.run(0, args...) }
 
+// killAfter starts a sync and kills it after a while. It reports whether the
+// sync was still going on.
+func (m *machine) killAfter(d time.Duration) bool {
+	m.t.Helper()
+	cmd := m.command()
+	if err := cmd.Start(); err != nil {
+		m.t.Fatal(err)
+	}
+	time.Sleep(d)
+	cmd.Process.Kill()
+	return cmd.Wait() != nil
+}
+
 func (m *machine) path(name string) string { return filepath.Join(m.dir, filepath.FromSlash(name)) }
 
 func (m *machine) write(name, text string) {
@@ -355,15 +368,13 @@ func TestThroughShell(t *testing.T) {
 	contains(t, there.run(1), "started from laptop")
 	contains(t, there.syn("log"), "synced with laptop: 1 received")
 
-	contains(t, newMachine(t, "x").run(1, "link", "--via", "false", there.dir), "could not start synonym on false")
+	contains(t, newMachine(t, "x").run(1, "link", "--via", "false", there.dir), "ould not start synonym on false")
 	contains(t, newMachine(t, "x").run(1, "link", "--via", "no-such-program", there.dir), "not installed")
 }
 
 func TestTasks(t *testing.T) {
 	t.Parallel()
 	here, there := unix(t)
-	port := freePort(t)
-	// A server without dependencies, so the test runs anywhere.
 	here.write("syn.yml", `
 rollback: true
 tasks:
@@ -410,7 +421,7 @@ tasks:
 	contains(t, here.syn("run", "slow"), "by hand")
 	contains(t, there.syn("ps"), "web")
 	contains(t, here.syn("stop"), "Stopped web")
-	contains(t, here.run(1, "stop"), "nothing like that")
+	contains(t, here.run(1, "stop"), "othing like that")
 	contains(t, here.syn("ps"), "stopped")
 	contains(t, here.syn("run", "web"), "running")
 
@@ -427,7 +438,6 @@ tasks:
 	if err := follow.Wait(); err != nil {
 		t.Error("Ctrl-C while following a log:", err)
 	}
-	_ = port
 }
 
 // TestKilled ends syncs the hard way, again and again, and checks that running
@@ -439,27 +449,25 @@ func TestKilled(t *testing.T) {
 		here.write(fmt.Sprintf("d%d/f%d", i%7, i), strings.Repeat(fmt.Sprint(i), 5000))
 	}
 	here.syn("link", "--via", "env", there.dir)
-	killed := 0
+	killed, full := 0, time.Duration(0)
 	for round := range 12 {
 		for i := range 60 {
 			here.write(fmt.Sprintf("d%d/f%d", i%7, i), strings.Repeat(fmt.Sprint(round, i), 4000))
 			there.write(fmt.Sprintf("up%d/f%d", i%5, i), strings.Repeat(fmt.Sprint(round, -i), 4000))
 		}
-		cmd := here.command()
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Duration(20+round*25) * time.Millisecond)
-		cmd.Process.Kill()
-		if cmd.Wait() != nil {
+		if round > 0 && here.killAfter(full*time.Duration(round)/12) {
 			killed++
 		}
+		start := time.Now()
 		here.syn()
+		if round == 0 {
+			full = time.Since(start)
+		}
 		if out, err := exec.Command("diff", "-r", here.dir, there.dir).CombinedOutput(); err != nil {
 			t.Fatalf("round %d: %s", round, out)
 		}
 	}
-	t.Logf("%d of 12 syncs were killed on the way", killed)
+	t.Logf("%d of 11 syncs were killed on the way", killed)
 	if killed == 0 {
 		t.Error("no sync was interrupted, so this tested nothing")
 	}

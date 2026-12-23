@@ -649,7 +649,7 @@ func (m *model) mutate(dir string) {
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		switch m.rng.Intn(5) {
 		case 0:
-			remove(m.t, dir, name)
+			os.RemoveAll(path) // fails if a parent is a file, which is fine
 		case 1:
 			if name == "logs" {
 				remove(m.t, dir, name)

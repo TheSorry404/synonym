@@ -74,7 +74,7 @@ func main() {
 	check(os.MkdirAll("dist", 0o755))
 	sums := make([]string, len(releases))
 	each(releases, func(i int, target string) {
-		name, data := pack(target, *version, compile(target, *version, false))
+		name, data := pack(target, compile(target, *version, false))
 		check(os.WriteFile(filepath.Join("dist", name), data, 0o644))
 		sum := sha256.Sum256(data)
 		sums[i] = hex.EncodeToString(sum[:]) + "  " + name + "\n"
@@ -145,8 +145,9 @@ func compress(data []byte) []byte {
 }
 
 // pack puts the program and its papers into an archive.
-func pack(target, version string, program []byte) (name string, data []byte) {
-	base := "synonym-" + strings.TrimPrefix(version, "v") + "-" + strings.ReplaceAll(target, "/", "-")
+func pack(target string, program []byte) (name string, data []byte) {
+	// No version in the name, so that a link to the latest release never changes.
+	base := "synonym-" + strings.ReplaceAll(target, "/", "-")
 	type file struct {
 		name string
 		mode int64
