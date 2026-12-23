@@ -153,7 +153,14 @@ func localNets() []*net.IPNet {
 	return out
 }
 
-// Address returns the address other machines most likely reach this one at.
+// Private reports whether an address only means something on its own network.
+func Private(host string) bool {
+	ip := net.ParseIP(host)
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+// Address returns the address other machines on the network most likely reach this
+// one at. A server in a data center often does not know its public address.
 func Address() string {
 	// Connecting a UDP socket sends nothing; it only makes the system choose
 	// the interface it would use.

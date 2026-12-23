@@ -405,10 +405,15 @@ func TestPaired(t *testing.T) {
 			return string(rest) + errs.String()
 		}
 	}
+	host.env = append(host.env, "SSH_CONNECTION=203.0.113.9 50000 10.0.0.4 22", "USER=me")
 	code, done := pair()
 	defer host.syn("serve", "--stop")
 	contains(t, guest.run(1, "join", "127.0.0.1:"+port, "1-zebra-zebra"), "wrong", "void")
-	contains(t, done(), "did not get in: wrong code")
+	out := done()
+	contains(t, out, "did not get in: wrong code")
+	if hint := "syn link me@<address>:" + host.dir + "\n"; strings.Contains(out, hint) != (runtime.GOOS != "windows") {
+		t.Errorf("the shorter way for someone who is logged in with ssh:\n%s", out)
+	}
 	contains(t, guest.run(1, "join", "127.0.0.1:"+port, code), "not waiting")
 
 	code, done = pair()

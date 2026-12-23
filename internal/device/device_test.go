@@ -203,6 +203,20 @@ func TestPairing(t *testing.T) {
 	}
 }
 
+func TestUnreachable(t *testing.T) {
+	for addr, want := range map[string]string{
+		"example.com":        "TCP port 7420 through?\nIf you can log in",
+		"203.0.113.7:8000":   "TCP port 8000 through?\nIf you can log in",
+		"172.16.0.4":         "TCP port 7420 through?\n172.16.0.4 only works on the same network",
+		"192.168.1.20:8000":  "TCP port 8000 through?\n192.168.1.20 only works on the same network",
+		"[fe80::1%eth0]:800": "TCP port 800 through?",
+	} {
+		if got := unreachable(addr, errors.New("timeout")).Error(); !strings.Contains(got, "cannot reach "+addr+": timeout\n") || !strings.Contains(got, want) {
+			t.Errorf("%s: %s", addr, got)
+		}
+	}
+}
+
 func TestCodeIsUsedUp(t *testing.T) {
 	w := newWorld(t)
 	o := w.offer(true)

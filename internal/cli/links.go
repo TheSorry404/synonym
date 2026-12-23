@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -155,12 +157,18 @@ func (a *app) introduce(r *replica.Replica) error {
 }
 
 const helpPair = `
-For machines without ssh, such as a PC on the same network. Run this on the
-machine that is always on, in the folder to sync, and type the code it shows on
-the other one:
+For machines without ssh, such as a PC on the same network. A server that you
+reach with ssh does not need this; see syn help link.
+
+Run this on the machine that is always on, in the folder to sync, and type the
+code it shows on the other one:
 
   syn join 7-tiger-piano                  on the same network
-  syn join 203.0.113.7 7-tiger-piano      anywhere else, if the port is reachable
+  syn join example.com 7-tiger-piano      from anywhere else, with the public name
+                                          or address of the machine
+
+It listens on TCP port 7420. To be reached from anywhere else, its firewall has to
+let that port through.
 
 A code works once and for ten minutes. After a wrong guess it is void. From then
 on the two machines recognize each other by their keys, and everything between
@@ -198,12 +206,19 @@ func (a *app) pair(args []string) error {
 		return err
 	}
 	at := device.Address()
+	local := device.Private(at)
 	if st.Port != device.DefaultPort {
 		at = net.JoinHostPort(at, strconv.Itoa(st.Port))
 		a.say("On the other machine, in the folder to sync, run:\n\n    %s\n", a.bold("syn join "+at+" "+o.Code))
 	} else {
 		a.say("On the other machine, in the folder to sync, run:\n\n    %s\n", a.bold("syn join "+o.Code))
 		a.say("If it does not find this machine, add the address: syn join %s %s", at, o.Code)
+	}
+	if local {
+		a.say("That address only works on the same network. From anywhere else, type the public name or address of this machine instead, and open TCP port %d in its firewall.", st.Port)
+	}
+	if os.Getenv("SSH_CONNECTION") != "" && runtime.GOOS != "windows" {
+		a.say("\nYou are logged in here with ssh, so you can do without a code and an open port. On your computer, in the folder to sync, run this with the address you use for ssh:\n\n    %s\n", a.bold("syn link "+cmp.Or(os.Getenv("USER"), "user")+"@<address>:"+r.Root))
 	}
 	if run {
 		a.say("It will be able to run commands here through %s.", tasks.FileName)
@@ -262,7 +277,7 @@ func (a *app) join(args []string) error {
 		}
 		switch len(found) {
 		case 0:
-			return fmt.Errorf("no machine on this network is waiting with a code that starts with %s.\nIf it is somewhere else, or a firewall is in the way, add its address: syn join <address> %s", number, code)
+			return fmt.Errorf("no machine on this network is waiting with a code that starts with %s.\nIf it is somewhere else, or a firewall is in the way, add its public name or address: syn join <address> %s", number, code)
 		case 1:
 			addr = found[0].Addr
 		default:

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/schollz/pake/v3"
@@ -227,7 +228,10 @@ func Join(ctx context.Context, addr, code string) (*replica.Link, error) {
 func (self *Identity) join(ctx context.Context, addr, code string) (*replica.Link, error) {
 	conn, err := dialTLS(ctx, addr, self.config(nil, protoPair))
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach %s: %w", addr, err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, unreachable(addr, err)
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(20 * time.Second))
@@ -266,6 +270,19 @@ func (self *Identity) join(ctx context.Context, addr, code string) (*replica.Lin
 		return nil, fmt.Errorf("the other side hung up: %w", err)
 	}
 	return &replica.Link{Kind: "device", Target: addr, Device: host, Name: clean(w.Name), Path: w.Path}, nil
+}
+
+// unreachable adds what is usually the matter when nobody answers.
+func unreachable(addr string, err error) error {
+	host, port, bad := net.SplitHostPort(addr)
+	if bad != nil {
+		host, port = addr, strconv.Itoa(DefaultPort)
+	}
+	hint := fmt.Sprintf("Is \"syn pair\" still waiting there, and does its firewall let TCP port %s through?", port)
+	if Private(host) {
+		hint += fmt.Sprintf("\n%s only works on the same network. From anywhere else, use the public name or address of that machine.", host)
+	}
+	return fmt.Errorf("cannot reach %s: %w\n%s\nIf you can log in there with ssh, you need neither a code nor an open port: syn help link", addr, err, hint)
 }
 
 // clean keeps a name from another machine from playing tricks on a terminal.
