@@ -460,9 +460,7 @@ func TestKilled(t *testing.T) {
 		}
 		start := time.Now()
 		here.syn()
-		if round == 0 {
-			full = time.Since(start)
-		}
+		full = time.Since(start) // the first one takes longer, so keep measuring
 		if out, err := exec.Command("diff", "-r", here.dir, there.dir).CombinedOutput(); err != nil {
 			t.Fatalf("round %d: %s", round, out)
 		}

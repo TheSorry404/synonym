@@ -190,7 +190,9 @@ func (r *Replica) Apply(changes []merge.Change) ([]Failure, error) {
 }
 
 // fewFiles is how many files are flushed one by one where there is a choice.
-const fewFiles = 16
+// Flushing everything at once also writes out what other programs have waiting,
+// so on a busy server it is only worth it for a lot of files.
+const fewFiles = 200
 
 func (a *applier) flushAll() error {
 	dir, err := a.root.Open(".")
@@ -209,25 +211,25 @@ func (a *applier) flushNames(changes []merge.Change) error {
 	if runtime.GOOS == "windows" {
 		return nil // folders cannot be flushed; the file system keeps the order
 	}
-	folders := map[string]bool{}
+	done := map[string]bool{}
 	for _, c := range changes {
-		folders[path.Dir(c.Path)] = true
-	}
-	if len(folders) > fewFiles {
-		folders = map[string]bool{".": true} // macOS writes out everything older, too
-	}
-	for d := range folders {
-		dir, err := a.root.Open(d)
-		if errors.Is(err, os.ErrNotExist) {
-			continue // the last file in it was deleted
-		}
-		if err != nil {
-			return err
-		}
-		err = disk.Sync(dir)
-		dir.Close()
-		if err != nil {
-			return err
+		// If the folder is gone as well, that was recorded in the one above.
+		for d := path.Dir(c.Path); !done[d]; d = path.Dir(d) {
+			done[d] = true
+			st, err := a.root.Lstat(d)
+			if err != nil || !st.IsDir() {
+				continue
+			}
+			dir, err := a.root.Open(d)
+			if err != nil {
+				return err
+			}
+			err = disk.Sync(dir)
+			dir.Close()
+			if err != nil {
+				return err
+			}
+			break
 		}
 	}
 	return nil

@@ -46,9 +46,13 @@ func TestServer(t *testing.T) {
 	dir := root + "/project"
 	here := newMachine(t, "laptop")
 	here.env = append(here.env, "SYNONYM_REMOTE_HOME="+root+"/home")
+	// processes lists what runs in our folder. The shell has the folder in its
+	// input rather than its arguments, so it does not find itself.
 	processes := func() string {
-		// Our own shell has the folder in its input, not in its arguments.
-		return sh("for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done | grep -F " + root + " || true")
+		return sh(`for p in /proc/[0-9]*; do
+			c=$(tr '\0' ' ' < $p/cmdline 2>/dev/null)
+			case "$c" in *` + root + `*) echo "$c";; esac
+		done`)
 	}
 	t.Cleanup(func() {
 		here.command("stop").Run()
@@ -157,9 +161,7 @@ func TestServer(t *testing.T) {
 		}
 		start := time.Now()
 		here.syn()
-		if round == 0 {
-			full = time.Since(start)
-		}
+		full = time.Since(start)
 		same(fmt.Sprintf("round %d", round))
 	}
 	t.Logf("%d of 8 syncs were killed on the way", killed)
