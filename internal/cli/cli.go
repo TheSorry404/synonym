@@ -14,6 +14,7 @@ import (
 
 	"github.com/TheSorry404/synonym/internal/device"
 	"github.com/TheSorry404/synonym/internal/engine"
+	"github.com/TheSorry404/synonym/internal/object"
 	"github.com/TheSorry404/synonym/internal/replica"
 	"github.com/TheSorry404/synonym/internal/tasks"
 	"github.com/TheSorry404/synonym/internal/transport"
@@ -38,6 +39,10 @@ type app struct {
 	yes bool
 	// said returns what the program carrying the connection complained about.
 	said func() string
+	// complained is what the last sync had to complain about.
+	complained string
+	// stuck is the state of the folder for which a task failed while watching.
+	stuck object.Hash
 }
 
 // usageError is a mistake in the command line.
@@ -48,6 +53,9 @@ func (e usageError) Error() string { return string(e) }
 // errAttention means everything there is to say has been said, but the exit code
 // should tell scripts that something needs a human.
 var errAttention = errors.New("needs attention")
+
+// errTasks is the kind of errAttention where something in syn.yml failed.
+var errTasks = fmt.Errorf("a task failed: %w", errAttention)
 
 // Main runs a command line and returns the exit code: 0 if all is well, 1 if
 // something failed or needs a decision, 2 if the command makes no sense.

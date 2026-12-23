@@ -69,6 +69,16 @@ func (u *ui) say(format string, args ...any) {
 	fmt.Fprintf(u.out, format+"\n", args...)
 }
 
+// capture returns what f would have printed.
+func (u *ui) capture(f func()) string {
+	var b strings.Builder
+	out := u.out
+	u.out = &b
+	defer func() { u.out = out }()
+	f()
+	return b.String()
+}
+
 // tell prints a line about what is going on, as opposed to a result.
 func (u *ui) tell(format string, args ...any) {
 	u.mu.Lock()

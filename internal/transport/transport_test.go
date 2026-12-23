@@ -2,12 +2,14 @@ package transport
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSorry404/synonym/internal/replica"
 )
@@ -85,6 +87,49 @@ func TestPlatform(t *testing.T) {
 	}
 	if _, err := program("plan9", "mips"); err == nil {
 		t.Error("found a program for a system that has none")
+	}
+}
+
+func TestTidy(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	for name, days := range map[string]int{
+		"syn-000000000001":     0,  // in use by another machine
+		"syn-000000000002":     30, // old
+		"syn-000000000003":     30, // old, but what "syn" stands for
+		"syn-000000000004":     30, // running right now
+		"syn-000000000005.123": 30, // an upload that broke off
+		"syn-000000000006.124": 0,  // an upload that is going on
+		"syn-notes.txt":        30, // not ours
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(-time.Duration(days) * 24 * time.Hour)
+		os.Chtimes(path, at, at)
+	}
+	link := os.Symlink("syn-000000000003", filepath.Join(dir, "syn")) == nil
+	tidy(filepath.Join(dir, "syn-000000000004"), now)
+	var left []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	want := []string{"syn-000000000001", "syn-000000000004", "syn-000000000006.124", "syn-notes.txt"}
+	if link {
+		want = []string{"syn", "syn-000000000001", "syn-000000000003", "syn-000000000004", "syn-000000000006.124", "syn-notes.txt"}
+	}
+	if !reflect.DeepEqual(left, want) {
+		t.Errorf("left %v\nwant %v", left, want)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "syn-000000000004")); err != nil || now.Sub(st.ModTime()) > time.Minute {
+		t.Error("the running program was not marked as used")
+	}
+	// A program that was installed by hand is none of our business.
+	tidy(filepath.Join(dir, "syn"), now.Add(30*24*time.Hour))
+	if entries, _ := os.ReadDir(dir); len(entries) != len(want) {
+		t.Error("cleaned up although this is not an installed copy")
 	}
 }
 

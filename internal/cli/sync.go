@@ -80,7 +80,9 @@ func (a *app) syncOnce(s *engine.Session, choose func(string) merge.Choice, run,
 		if err != nil {
 			return rep, err
 		}
-		attention = attention || !ok
+		if !ok {
+			return rep, errTasks
+		}
 	}
 	if attention {
 		return rep, errAttention
@@ -118,19 +120,32 @@ func (a *app) report(s *engine.Session, rep *engine.Report, took time.Duration, 
 	sent, received := without(rep.Sent, rep.FailedThere), without(rep.Received, rep.FailedHere)
 	a.changes("To "+other, sent, merged, shortList)
 	a.changes("From "+other, received, merged, shortList)
-	for _, side := range []struct {
-		where  string
-		failed []replica.Failure
-	}{{"on " + other, rep.FailedThere}, {"here", rep.FailedHere}} {
-		for _, f := range side.failed {
-			if !f.Quiet {
-				a.say("%s could not change %s %s: %s", a.red("!"), name(f.Path), side.where, f.Why)
+	left := leftOuts(rep.Here, rep.There, other)
+	complaints := a.capture(func() {
+		for _, side := range []struct {
+			where  string
+			failed []replica.Failure
+		}{{"on " + other, rep.FailedThere}, {"here", rep.FailedHere}} {
+			for _, f := range side.failed {
+				if !f.Quiet {
+					a.say("%s could not change %s %s: %s", a.red("!"), name(f.Path), side.where, f.Why)
+				}
 			}
 		}
+		a.conflicts(rep.Conflicts, other)
+		a.held(rep.Held)
+		for _, l := range left {
+			if l.problem {
+				a.say("%s %s was not synced %s: %s", a.yellow("!"), name(l.path), l.where, l.why)
+			}
+		}
+	})
+	if !quiet || complaints != a.complained {
+		a.done()
+		fmt.Fprint(a.out, complaints)
 	}
-	a.conflicts(rep.Conflicts, other)
-	a.held(rep.Held)
-	a.skippedNote(s.Here, rep.Here, rep.There, other)
+	a.complained = complaints
+	a.skippedNote(s.Here, left)
 	switch {
 	case len(sent)+len(received) > 0:
 		a.say("Synced with %s: %d sent, %d received, %s.", other, len(sent), len(received), seconds(took.Seconds()))
@@ -297,13 +312,11 @@ func leftOuts(here, there merge.Side, other string) []leftOut {
 
 // skippedNote mentions files that are not synced, but only when the list is not
 // the same as last time.
-func (a *app) skippedNote(r *replica.Replica, here, there merge.Side, other string) {
-	list := leftOuts(here, there, other)
+func (a *app) skippedNote(r *replica.Replica, list []leftOut) {
 	var key, short strings.Builder
 	n := 0
 	for _, l := range list {
 		if l.problem {
-			a.say("%s %s was not synced %s: %s", a.yellow("!"), name(l.path), l.where, l.why)
 			continue
 		}
 		fmt.Fprintf(&key, "%s\n", l.path)
@@ -569,7 +582,9 @@ func (a *app) resolve(args []string) error {
 
 const helpWatch = `
 Looks for changes here every second and syncs as soon as they settle. Changes on
-the other side arrive within half a minute. Stop it with Ctrl-C.`
+the other side usually arrive within ten seconds. If something in syn.yml fails,
+it waits for your next change instead of trying the same again. Stop it with
+Ctrl-C.`
 
 func (a *app) watch(args []string) error {
 	if err := a.none(args); err != nil {
@@ -607,19 +622,37 @@ func (a *app) watchOnce(r *replica.Replica) error {
 		return err
 	}
 	defer s.Close()
+	var (
+		last, seen object.Hash // the folder after the last sync, and a moment ago
+		full       time.Time   // when to ask the other side for changes
+		stuck      = a.stuck
+	)
 	sync := func(quiet bool) error {
-		_, err := a.syncOnce(s, nil, true, quiet)
-		if errors.Is(err, errAttention) {
+		start := time.Now()
+		rep, err := a.syncOnce(s, nil, true, quiet)
+		last, seen = r.Tree, r.Tree
+		full = time.Now().Add(max(10*time.Second, 30*time.Since(start)))
+		a.stuck = object.Hash{}
+		if errors.Is(err, errTasks) {
+			// Trying again would only fail again, or worse, bring back the
+			// version that was just rolled back.
+			a.stuck = r.Tree
+			a.tell("%s", a.dim("Waiting for you to change something here."))
+		}
+		if rep != nil && errors.Is(err, errAttention) {
 			return nil // it was reported; the rest keeps syncing
 		}
 		return err
 	}
-	if err := sync(false); err != nil {
+	if err := a.look(r); err != nil {
 		return err
 	}
+	if last, seen = r.Tree, r.Tree; r.Tree != stuck {
+		if err := sync(false); err != nil {
+			return err
+		}
+	}
 	a.tell("%s", a.dim("Watching for changes. Stop with Ctrl-C."))
-	last, seen := r.Tree, r.Tree
-	full := time.Now().Add(30 * time.Second)
 	pause := time.Second
 	for {
 		select {
@@ -634,14 +667,12 @@ func (a *app) watchOnce(r *replica.Replica) error {
 		pause = max(time.Second, 5*time.Since(start))
 		settled := r.Tree == seen
 		seen = r.Tree
-		if r.Tree != last && !settled || r.Tree == last && time.Now().Before(full) {
+		if r.Tree == last && (r.Tree == a.stuck || time.Now().Before(full)) || r.Tree != last && !settled {
 			continue
 		}
 		if err := sync(true); err != nil {
 			return err
 		}
-		last, seen = r.Tree, r.Tree
-		full = time.Now().Add(30 * time.Second)
 	}
 }
 

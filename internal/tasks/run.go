@@ -110,7 +110,9 @@ func Run(ctx context.Context, cfg *Config, o Options) ([]Result, error) {
 	if len(due) == 0 {
 		return nil, nil
 	}
-	r.base = loginEnv()
+	if r.base, err = loginEnv(10 * time.Second); err != nil {
+		r.Emit(Event{Task: DefaultTask, Kind: "note", Text: "could not load your login settings, such as the PATH: " + err.Error()})
+	}
 	r.list = filepath.Join(o.State, "changed.txt")
 	if err := os.WriteFile(r.list, []byte(strings.Join(o.Changed, "\n")+"\n"), 0o600); err != nil {
 		return nil, err

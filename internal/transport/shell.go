@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,37 @@ const probe = `h=${SYNONYM_HOME:-"$HOME/.synonym"}; b="$h/bin/syn-%[1]s"; if [ -
 
 const install = `mkdir -p "$h/bin" && chmod 700 "$h" && printf '\nsynonym-send\n' && head -c %[2]d | gzip -dc > "$b.$$" && chmod 700 "$b.$$" && mv -f "$b.$$" "$b" && ln -sf "syn-%[1]s" "$h/bin/syn" && exec "$b" serve --stdio; rm -f "$b.$$"; exit 1
 `
+
+// installed matches what the script above leaves in the bin folder: programs, and
+// unfinished ones.
+var installed = regexp.MustCompile(`^syn-[0-9a-f]{12}(\.\d+)?$`)
+
+// Tidy removes programs that were installed on this machine by the script above
+// and have not been used for a week. Every machine that connects brings the
+// version it needs, so more than one can be in use.
+func Tidy() {
+	if self, err := os.Executable(); err == nil {
+		tidy(self, time.Now())
+	}
+}
+
+func tidy(self string, now time.Time) {
+	dir, name := filepath.Split(self)
+	if !installed.MatchString(name) {
+		return
+	}
+	os.Chtimes(self, now, now)
+	current, _ := os.Readlink(filepath.Join(dir, "syn"))
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.Name() == name || e.Name() == current || !installed.MatchString(e.Name()) {
+			continue
+		}
+		if st, err := e.Info(); err == nil && st.Mode().IsRegular() && now.Sub(st.ModTime()) > 7*24*time.Hour {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
 
 // process is a running command whose input and output are the connection.
 type process struct {

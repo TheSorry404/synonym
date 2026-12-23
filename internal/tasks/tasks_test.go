@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -401,6 +402,27 @@ func TestSuggest(t *testing.T) {
 		if s.Text != "" {
 			if _, err := Parse([]byte(s.Text)); err != nil {
 				t.Errorf("the suggestion does not parse: %v\n%s", err, s.Text)
+			}
+		}
+	}
+}
+
+// TestDocs reads every syn.yml in the documentation.
+func TestDocs(t *testing.T) {
+	block := regexp.MustCompile("(?s)```yaml\n(.*?)```")
+	for _, name := range []string{"README.md", "README.zh-CN.md", "docs/syn.yml.md"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ReplaceAll(string(data), "\r\n", "\n")
+		found := block.FindAllStringSubmatch(text, -1)
+		if len(found) < 3 {
+			t.Errorf("%s: only %d examples", name, len(found))
+		}
+		for _, m := range found {
+			if _, err := Parse([]byte(m[1])); err != nil {
+				t.Errorf("%s: %v in\n%s", name, err, m[1])
 			}
 		}
 	}

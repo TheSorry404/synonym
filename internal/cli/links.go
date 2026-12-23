@@ -403,6 +403,7 @@ func (a *app) serve(args []string) error {
 	}
 	switch {
 	case stdio:
+		transport.Tidy()
 		return serveStdio(a.ctx)
 	case stop:
 		if device.Running() == nil {

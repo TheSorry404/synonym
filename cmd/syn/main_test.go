@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -245,6 +246,92 @@ func TestEveryday(t *testing.T) {
 	contains(t, here.run(1), "not connected")
 }
 
+// output collects what a command prints while it is still running.
+type output struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.Write(p)
+}
+
+func (o *output) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.String()
+}
+
+// watch starts syn watch. The returned function ends it.
+func (m *machine) watch() (*output, func()) {
+	m.t.Helper()
+	cmd, out := m.command("watch"), &output{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		m.t.Fatal(err)
+	}
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			if runtime.GOOS == "windows" {
+				cmd.Process.Kill() // there is no other way to end it from here
+				cmd.Wait()
+				return
+			}
+			cmd.Process.Signal(os.Interrupt)
+			if err := cmd.Wait(); err != nil {
+				m.t.Errorf("Ctrl-C while watching: %v\n%s", err, out)
+			}
+		})
+	}
+	m.t.Cleanup(stop)
+	return out, stop
+}
+
+func TestWatch(t *testing.T) {
+	t.Parallel()
+	here := newMachine(t, "laptop")
+	there := &machine{t: t, dir: here.dir + "-copy"}
+	here.write("a", "1")
+	here.syn("link", there.dir)
+	out, stop := here.watch()
+	eventually(t, "the first sync", func() bool { return there.read("a") == "1" })
+	eventually(t, "it says that it is watching", func() bool { return strings.Contains(out.String(), "Watching") })
+	here.write("a", "2")
+	eventually(t, "a change here", func() bool { return there.read("a") == "2" })
+	there.write("b", "from there")
+	eventually(t, "a change there", func() bool { return here.read("b") == "from there" })
+
+	// A conflict is mentioned once and does not hold up the rest.
+	here.write("c", "mine")
+	there.write("c", "theirs")
+	eventually(t, "the conflict is reported", func() bool { return strings.Contains(out.String(), "! c") })
+	for i := range 3 {
+		here.write("a", fmt.Sprint("more ", i))
+		eventually(t, "a change after the conflict", func() bool { return there.read("a") == fmt.Sprint("more ", i) })
+	}
+	if n := strings.Count(out.String(), "! c"); n != 1 {
+		t.Errorf("the conflict was reported %d times:\n%s", n, out)
+	}
+	if here.read("c") != "mine" || there.read("c") != "theirs" {
+		t.Error("the conflict was touched")
+	}
+
+	// It does not delete almost everything without asking.
+	for i := range 10 {
+		here.write(fmt.Sprintf("many/%d", i), "x")
+	}
+	eventually(t, "many files", func() bool { return there.has("many/9") })
+	os.RemoveAll(here.path("many"))
+	eventually(t, "it stops and says why", func() bool { return strings.Contains(out.String(), "syn --yes") })
+	if !there.has("many/3") {
+		t.Error("files were deleted without asking")
+	}
+	stop()
+}
+
 func TestInit(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t, "laptop")
@@ -438,6 +525,56 @@ tasks:
 	if err := follow.Wait(); err != nil {
 		t.Error("Ctrl-C while following a log:", err)
 	}
+}
+
+// TestWatchTasks checks that a version that does not build is sent only once.
+func TestWatchTasks(t *testing.T) {
+	t.Parallel()
+	here, there := unix(t)
+	here.write("syn.yml", "rollback: true\nrun: echo ran >> ../runs; grep -q good version\n")
+	here.write("version", "good 1")
+	here.syn("link", "--via", "env", there.dir)
+	out, _ := here.watch()
+	runs := func() int { return strings.Count(there.read("../runs"), "ran") }
+	eventually(t, "the first run", func() bool { return runs() == 1 })
+	here.write("version", "bad")
+	eventually(t, "going back", func() bool { return strings.Contains(out.String(), "back on the earlier version") })
+	if got := there.read("version"); got != "good 1" {
+		t.Errorf("after going back: %q", got)
+	}
+	time.Sleep(12 * time.Second) // long enough for it to look for changes there
+	if n := runs(); n != 3 {     // good, bad, and good again
+		t.Errorf("ran %d times, want 3:\n%s", n, out)
+	}
+	here.write("version", "good 2")
+	eventually(t, "the fixed version", func() bool { return there.read("version") == "good 2" && runs() == 4 })
+}
+
+// TestResume pulls the plug on a machine with a running service.
+func TestResume(t *testing.T) {
+	t.Parallel()
+	here, there := unix(t)
+	here.write("syn.yml", "start: echo up; exec sleep 1000\n")
+	here.syn("link", "--via", "env", there.dir)
+	contains(t, here.syn(), "running")
+	contains(t, there.syn("resume"), "Nothing had to be started")
+	pid := regexp.MustCompile(`pid (\d+)`).FindStringSubmatch(here.syn("ps"))
+	if pid == nil {
+		t.Fatal("no process id")
+	}
+	// The supervisor has the folder of its task in its arguments.
+	if out, err := exec.Command("pkill", "-KILL", "-f", "supervise "+there.home).CombinedOutput(); err != nil {
+		t.Fatalf("pkill: %v %s", err, out)
+	}
+	exec.Command("kill", "-KILL", pid[1]).Run()
+	eventually(t, "both are gone", func() bool { return !strings.Contains(here.syn("ps"), "running") })
+	contains(t, there.syn("resume"), "Started app in "+there.dir)
+	contains(t, here.syn("ps"), "running")
+
+	// The next sync starts it as well, even if nothing changed.
+	exec.Command("pkill", "-KILL", "-f", "supervise "+there.home).Run()
+	eventually(t, "the supervisor is gone", func() bool { return !strings.Contains(here.syn("ps"), "running") })
+	contains(t, here.syn(), "running")
 }
 
 // TestKilled ends syncs the hard way, again and again, and checks that running

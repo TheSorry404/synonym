@@ -16,11 +16,16 @@ $ syn link root@example.com:~/blog
 Installing synonym on example.com (linux/amd64, 3.8 MB)
 Connected /home/me/blog to example.com:/root/blog (new).
 The first sync will send 12 files (3.2 MB) and delete nothing.
+To build or start this project on example.com after each sync: syn init
+
+Run syn to sync.
 
 $ syn init
 Found package.json, so this goes into syn.yml:
 
     start: npm start
+
+Change it as you like. It takes effect with the next syn.
 
 $ syn
 To example.com:
