@@ -1,0 +1,9 @@
+/dist/
+/bin/
+/syn
+/syn.exe
+internal/transport/payload/*.gz
+internal/transport/payload/id.txt
+*.test
+*.out
+coverage.*
