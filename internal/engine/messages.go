@@ -36,8 +36,19 @@ type Remote struct {
 	Windows  bool   `json:"windows"`
 	Fold     bool   `json:"fold"`
 	Created  bool   `json:"created"` // the folder did not exist before
-	Occupied bool   `json:"occupied"`
 	NoTasks  bool   `json:"noTasks"` // it does not let us run syn.yml
+	// Names is what lies at the top of the folder, or part of it if that is a lot.
+	Names []string `json:"names"`
+}
+
+type claimParams struct {
+	ID   string `json:"id"`
+	Name string `json:"name"` // of the asking machine
+}
+
+type claimReply struct {
+	Folder string `json:"folder"`
+	Proof  []byte `json:"proof"`
 }
 
 type scanParams struct {

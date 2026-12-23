@@ -251,7 +251,7 @@ func (s *Store) finish(w *writer) (*pack, error) {
 	var id [8]byte
 	rand.Read(id[:])
 	path := filepath.Join(s.dir, "pack-"+hex.EncodeToString(id[:]))
-	if err := os.Rename(w.f.Name(), path); err != nil {
+	if err := disk.Rename(w.f.Name(), path); err != nil {
 		os.Remove(w.f.Name())
 		return nil, err
 	}
@@ -361,7 +361,7 @@ func (s *Store) PutLarge(h object.Hash, r io.Reader) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	return disk.Rename(f.Name(), path)
 }
 
 // Packed returns the compressed form of a small object, ready to send.

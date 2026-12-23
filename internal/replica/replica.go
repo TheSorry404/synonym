@@ -44,12 +44,14 @@ func Home() (string, error) {
 
 // Link says where the other side of a folder is and how to reach it.
 type Link struct {
-	Kind    string   `json:"kind"`              // ssh, command, folder or device
-	Target  string   `json:"target,omitempty"`  // ssh destination or host:port
-	Command []string `json:"command,omitempty"` // for command links
-	Path    string   `json:"path"`              // folder on the other side
-	Device  string   `json:"device,omitempty"`  // identity of a paired device
-	Name    string   `json:"name"`              // what to call the other side
+	Kind    string   `json:"kind"`               // ssh, command, folder or device
+	Target  string   `json:"target,omitempty"`   // ssh destination or host:port
+	Also    []string `json:"also,omitempty"`     // other places where a paired device may be
+	HostKey string   `json:"host_key,omitempty"` // beginning of the hash of its ssh server's key
+	Command []string `json:"command,omitempty"`  // for command links
+	Path    string   `json:"path"`               // folder on the other side
+	Device  string   `json:"device,omitempty"`   // identity of a paired device
+	Name    string   `json:"name"`               // what to call the other side
 }
 
 func (l *Link) String() string {
@@ -111,8 +113,8 @@ func stateDir(root string) (string, error) {
 	return filepath.Join(home, "folders", strings.ToLower(name)+"-"+hex.EncodeToString(sum[:6])), nil
 }
 
-// canonical resolves a folder to the one path its state is filed under.
-func canonical(dir string) (string, error) {
+// Canonical resolves a folder to the one path its state is filed under.
+func Canonical(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
@@ -122,7 +124,7 @@ func canonical(dir string) (string, error) {
 
 // Open loads a folder that already has state.
 func Open(dir string) (*Replica, error) {
-	root, err := canonical(dir)
+	root, err := Canonical(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -153,11 +155,11 @@ func Create(dir string) (*Replica, error) {
 	if !errors.Is(err, ErrUnknown) {
 		return r, err
 	}
-	root, err := canonical(dir)
+	root, err := Canonical(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkRoot(root); err != nil {
+	if err := Suitable(root); err != nil {
 		return nil, err
 	}
 	state, err := stateDir(root)
@@ -174,14 +176,21 @@ func Create(dir string) (*Replica, error) {
 	return Open(dir)
 }
 
-// checkRoot refuses folders that would sweep up far more than a project.
-func checkRoot(root string) error {
+// ErrTooMuch means that a folder holds far more than a project.
+var ErrTooMuch = errors.New("choose a project folder")
+
+// Suitable refuses folders that would sweep up far more than a project.
+func Suitable(root string) error {
 	if filepath.Dir(root) == root {
-		return errors.New("refusing to sync a whole disk; choose a project folder")
+		return fmt.Errorf("refusing to sync a whole disk; %w", ErrTooMuch)
+	}
+	// This is where a terminal with administrator rights starts.
+	if system := os.Getenv("SystemRoot"); runtime.GOOS == "windows" && system != "" && within(system, root) {
+		return errors.New("this folder belongs to Windows; go to where your projects are first")
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if home, err = filepath.EvalSymlinks(home); err == nil && within(root, home) {
-			return errors.New("refusing to sync your whole home folder; choose a project folder")
+			return fmt.Errorf("refusing to sync your whole home folder; %w", ErrTooMuch)
 		}
 	}
 	state, err := Home()
@@ -192,7 +201,7 @@ func checkRoot(root string) error {
 		state = resolved
 	}
 	if within(root, state) {
-		return errors.New("refusing to sync a folder that contains synonym's own data")
+		return fmt.Errorf("refusing to sync a folder that contains synonym's own data; %w", ErrTooMuch)
 	}
 	return nil
 }
@@ -205,7 +214,7 @@ func within(dir, path string) bool {
 
 // Find opens the linked folder that dir is, or is inside of.
 func Find(dir string) (*Replica, error) {
-	root, err := canonical(dir)
+	root, err := Canonical(dir)
 	if err != nil {
 		return nil, err
 	}

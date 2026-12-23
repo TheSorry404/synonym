@@ -119,7 +119,13 @@ func overShell(ctx context.Context, link *replica.Link, argv []string, opt Optio
 	if _, err := io.WriteString(p.in, script); err != nil {
 		return nil, p.explain(link, err)
 	}
+	limit := time.AfterFunc(20*time.Second, func() {
+		if opt.Quiet { // some logins lead to a menu, and nobody is there to choose
+			p.cmd.Process.Kill()
+		}
+	})
 	line, err := p.marker("synonym-needs ")
+	limit.Stop()
 	if err != nil {
 		return nil, p.explain(link, err)
 	}

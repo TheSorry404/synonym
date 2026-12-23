@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/TheSorry404/synonym/internal/disk"
 	"github.com/TheSorry404/synonym/internal/merge"
@@ -322,7 +321,7 @@ func (a *applier) stage(i int, c merge.Change, only bool) error {
 	}
 	if only {
 		// A large file that just arrived can simply be moved.
-		err := os.Rename(a.IncomingPath(c.New.Hash), filepath.Join(a.Root, filepath.FromSlash(a.staged(i))))
+		err := disk.Rename(a.IncomingPath(c.New.Hash), filepath.Join(a.Root, filepath.FromSlash(a.staged(i))))
 		if err == nil {
 			if err := a.flush(a.staged(i)); err != nil {
 				return err
@@ -542,7 +541,7 @@ func (a *applier) place(i int, c merge.Change) error {
 			}
 		}
 		inheritOwner(a.root, tmp, like)
-		if err := patiently(func() error { return a.rename(tmp, c.Path) }); err != nil {
+		if err := disk.Patiently(func() error { return a.rename(tmp, c.Path) }); err != nil {
 			return err
 		}
 	}
@@ -599,16 +598,6 @@ func (a *applier) rename(from, to string) error {
 	return a.root.Rename(near, to)
 }
 
-// patiently retries for a moment when another program has the file open.
-func patiently(do func() error) (err error) {
-	for wait := 10 * time.Millisecond; ; wait *= 2 {
-		if err = do(); err == nil || !transient(err) || wait > 700*time.Millisecond {
-			return err
-		}
-		time.Sleep(wait)
-	}
-}
-
 func (a *applier) deleteAll(changes []merge.Change) {
 	var emptied []string
 	for _, c := range changes {
@@ -617,7 +606,7 @@ func (a *applier) deleteAll(changes []merge.Change) {
 		}
 		err := a.unchanged(c.Path, c.Old)
 		if err == nil {
-			err = patiently(func() error { return a.root.Remove(c.Path) })
+			err = disk.Patiently(func() error { return a.root.Remove(c.Path) })
 		}
 		if err != nil {
 			if c.Old.Mode == object.Dir {

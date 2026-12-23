@@ -1,33 +1,40 @@
 package device
 
 import (
-	"crypto/rand"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"fmt"
-	"math/big"
 	"regexp"
 	"strings"
 )
 
-// A pairing code looks like 7-tiger-piano. The number is public: it tells
-// apart several machines that are waiting on the same network. The words are
-// the secret. There are only 65536 combinations, which is fine because the key
-// exchange gives an attacker exactly one guess and nothing to try others on
-// afterwards; the code is void after that guess.
+// Everything about an offer comes from one random seed. The long code carries it,
+// and whoever has it can work out the rest.
 
-func newCode() string {
-	pick := func(n int) int {
-		i, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
-		if err != nil {
-			panic(err) // the system has no randomness
-		}
-		return int(i.Int64())
+const seedSize = 16
+
+// derive makes independent secrets from a seed.
+func derive(seed []byte, what string) []byte {
+	key, err := hkdf.Key(sha256.New, seed, nil, "synonym "+what, 32)
+	if err != nil {
+		panic(err) // only for impossible lengths
 	}
-	return fmt.Sprintf("%d-%s-%s", 1+pick(99), words[pick(len(words))], words[pick(len(words))])
+	return key
+}
+
+// A short code looks like 7-tiger-piano, for typing it on the same network. The
+// number is public: it tells apart several machines that are waiting there. The
+// words are the secret. There are only 65536 combinations, which is fine because
+// the key exchange gives an attacker exactly one guess and nothing to try others
+// on afterwards; the code is void after that guess.
+func shortCode(seed []byte) string {
+	h := derive(seed, "short code")
+	return fmt.Sprintf("%d-%s-%s", 1+int(h[0])%99, words[h[1]], words[h[2]])
 }
 
 var codeForm = regexp.MustCompile(`^([1-9][0-9]?)-[a-z]+-[a-z]+$`)
 
-// ParseCode tidies up a typed code and returns it with its number.
+// ParseCode tidies up a typed short code and returns it with its number.
 func ParseCode(s string) (code, number string, ok bool) {
 	s = strings.ToLower(strings.Join(strings.FieldsFunc(s, func(c rune) bool { return c == ' ' || c == '-' }), "-"))
 	m := codeForm.FindStringSubmatch(s)

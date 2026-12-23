@@ -154,9 +154,9 @@ func (a *app) main(args []string) error {
 func commands() []group {
 	return []group{
 		{"Connect a folder", []command{
-			{"link", "<user@host:folder>", "connect this folder to a server you reach with ssh", helpLink, (*app).link},
-			{"pair", "", "show a code that lets another machine connect to this folder", helpPair, (*app).pair},
-			{"join", "[address] <code>", "connect this folder using a code from syn pair", helpJoin, (*app).join},
+			{"pair", "[folder]", "show a code that lets another machine sync this folder", helpPair, (*app).pair},
+			{"join", "<code> [folder]", "connect to where the code comes from, and sync", helpJoin, (*app).join},
+			{"link", "<user@host:folder>", "connect to a server you reach with ssh, without a code", helpLink, (*app).link},
 			{"unlink", "", "disconnect this folder; no files are touched", helpUnlink, (*app).unlink},
 		}},
 		{"Every day", []command{
@@ -210,8 +210,9 @@ func (a *app) help(args []string) error {
 		return usageError(fmt.Sprintf("there is no command %q", args[0]))
 	}
 	a.say("synonym keeps a project folder the same on two machines.\n")
-	a.say("  syn link root@example.com:~/blog   once")
-	a.say("  syn                                whenever you want to sync")
+	a.say("  syn pair           on one machine, shows a line with a code")
+	a.say("  syn join <code>    that line, on the other machine: connects and syncs")
+	a.say("  syn                there, whenever you want to sync again")
 	for _, g := range commands() {
 		a.say("\n%s", a.bold(g.title))
 		for _, c := range g.commands {
@@ -226,7 +227,7 @@ func (a *app) describe(c command) {
 	a.say("%s", a.bold(strings.TrimSpace("syn "+c.name+" "+c.args)))
 	a.say("%s.", capital(c.short))
 	if c.long != "" {
-		a.say("\n%s", strings.TrimSpace(c.long))
+		a.say("\n%s", strings.Trim(c.long, "\n"))
 	}
 }
 
@@ -297,8 +298,8 @@ func (a *app) folder() (*replica.Replica, error) {
 
 var errNotConnected = errors.New(`this folder is not connected to another machine.
 
-  syn link user@host:folder    connects it to a server you reach with ssh
-  syn pair                     run on any other machine, shows a code to use here`)
+  syn pair                     on the other machine, shows a line to paste here
+  syn link user@host:folder    connects to a server without going there first`)
 
 // linked finds the folder the user is in and makes sure that syncs can be
 // started from this side.
@@ -333,18 +334,12 @@ func (a *app) linked() (*replica.Replica, error) {
 func (a *app) connect(r *replica.Replica, create bool) (*engine.Session, error) {
 	link := *r.Link
 	a.progress("Connecting to %s", link.Name)
-	stream, err := transport.Dial(a.ctx, &link, transport.Options{
-		Say:   func(s string) { a.tell("%s", s) },
-		Meter: func(sent, total int64) { a.progress("Installing: %s of %s", size(sent), size(total)) },
-	})
+	s, err := a.dial(&link, false)
 	if err != nil {
 		return nil, err
 	}
-	if s, ok := stream.(interface{ Said() string }); ok {
-		a.said = s.Said
-	}
-	s, err := engine.Connect(a.ctx, stream, r, link.Path, create)
-	if err != nil {
+	if err := s.Open(r, link.Path, create); err != nil {
+		s.Close()
 		return nil, err
 	}
 	if link.Target != r.Link.Target { // it has a new address
@@ -353,6 +348,26 @@ func (a *app) connect(r *replica.Replica, create bool) (*engine.Session, error) 
 			s.Close()
 			return nil, err
 		}
+	}
+	return s, nil
+}
+
+// dial connects to another machine. Quiet is for when it may well fail.
+func (a *app) dial(link *replica.Link, quiet bool) (*engine.Session, error) {
+	stream, err := transport.Dial(a.ctx, link, transport.Options{
+		Say:   func(s string) { a.tell("%s", s) },
+		Meter: func(sent, total int64) { a.progress("Installing: %s of %s", size(sent), size(total)) },
+		Quiet: quiet,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s, ok := stream.(interface{ Said() string }); ok {
+		a.said = s.Said
+	}
+	s, err := engine.Meet(a.ctx, stream)
+	if err != nil {
+		return nil, err
 	}
 	var here, there int
 	s.Meter = func(m engine.Meter) {

@@ -25,6 +25,9 @@ type ServeOptions struct {
 	// may be run there, or it refuses. Nil allows everything the user running
 	// this can do; that is right for ssh, where the asker already has a shell.
 	Resolve func(path string) (folder string, tasks bool, err error)
+	// Claim uses a pairing code that waits on this machine. Nil if the asker has
+	// no business with codes.
+	Claim func(id, name string) (folder string, proof []byte, err error)
 	// Gone is called when the other side has gone silent, before Serve
 	// returns. Serve itself may be stuck writing to a dead connection.
 	Gone func()
@@ -137,6 +140,14 @@ func (s *server) handle(ctx context.Context, call wire.Call) (any, error) {
 		}
 		return s.open(p)
 	}
+	if call.Method == "claim" && s.opt.Claim != nil {
+		p, err := decode[claimParams](call.Params)
+		if err != nil {
+			return nil, err
+		}
+		folder, proof, err := s.opt.Claim(p.ID, p.Name)
+		return claimReply{folder, proof}, err
+	}
 	if s.folder == nil {
 		return nil, errors.New("no folder is open")
 	}
@@ -164,7 +175,7 @@ func (s *server) handle(ctx context.Context, call wire.Call) (any, error) {
 			return nil, err
 		}
 		if s.noTasks {
-			return nil, errNoTasks
+			return nil, noTasks()
 		}
 		name := ""
 		if len(p.Names) > 0 {
@@ -284,8 +295,11 @@ func (s *server) open(p openParams) (*Remote, error) {
 	if err != nil {
 		return nil, err
 	}
-	out.Occupied = len(entries) > 0
+	for _, e := range entries[:min(len(entries), 1000)] {
+		out.Names = append(out.Names, e.Name())
+	}
 	s.unlock()
+	s.folder = nil
 	if s.folder, err = replica.Create(path); err != nil {
 		return nil, err
 	}
@@ -392,7 +406,9 @@ func (s *server) revert(id string) (*revertReply, error) {
 	return nil, errors.New("this sync is no longer in the history on " + MachineName())
 }
 
-var errNoTasks = &refusal{codeRefused, "this machine does not allow yours to run tasks; allow it there with: syn pair --allow-run"}
+func noTasks() error {
+	return &refusal{codeRefused, "this machine may not run commands on " + MachineName() + ". To allow it, run there, in the folder: syn pair --allow-run"}
+}
 
 func (s *server) taskDir() string { return filepath.Join(s.folder.Dir, "tasks") }
 
@@ -420,7 +436,7 @@ func (s *server) untilHangup(ctx context.Context, watch bool) (context.Context, 
 
 func (s *server) run(ctx context.Context, p runParams) (*RunReply, error) {
 	if s.noTasks {
-		return nil, errNoTasks
+		return nil, noTasks()
 	}
 	before := s.folder.Files.Clone()
 	s.unlock() // tasks can take long, and they have a lock of their own

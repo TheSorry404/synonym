@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -30,10 +29,11 @@ func TestMain(m *testing.M) {
 
 // machine is a pretended computer: its own synonym home and a project folder.
 type machine struct {
-	t    *testing.T
-	home string
-	dir  string
-	env  []string
+	t       *testing.T
+	home    string
+	dir     string
+	env     []string
+	program string // instead of this test program
 }
 
 func newMachine(t *testing.T, name string) *machine {
@@ -43,7 +43,9 @@ func newMachine(t *testing.T, name string) *machine {
 		t.Fatal(err)
 	}
 	m := &machine{t: t, home: filepath.Join(base, name+"-home"), dir: filepath.Join(base, name)}
-	m.env = []string{"SYN_TEST_MAIN=1", "SYNONYM_HOME=" + m.home, "SYNONYM_NAME=" + name, "NO_COLOR=1"}
+	// Without the last one, pairing would use the ssh server and the keys of
+	// whoever runs the tests.
+	m.env = []string{"SYN_TEST_MAIN=1", "SYNONYM_HOME=" + m.home, "SYNONYM_NAME=" + name, "NO_COLOR=1", "SYNONYM_SSH_DIR=" + filepath.Join(base, name+"-ssh")}
 	if err := os.Mkdir(m.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -51,11 +53,14 @@ func newMachine(t *testing.T, name string) *machine {
 }
 
 func (m *machine) command(args ...string) *exec.Cmd {
-	self, err := os.Executable()
-	if err != nil {
-		m.t.Fatal(err)
+	program := m.program
+	if program == "" {
+		var err error
+		if program, err = os.Executable(); err != nil {
+			m.t.Fatal(err)
+		}
 	}
-	cmd := exec.Command(self, args...)
+	cmd := exec.Command(program, args...)
 	cmd.Dir = m.dir
 	cmd.Env = append(os.Environ(), m.env...)
 	return cmd
@@ -125,9 +130,13 @@ func contains(t *testing.T, out string, want ...string) {
 	}
 }
 
+// patience is long, because watching looks at the other side less often where syncs
+// take long, as they do on a busy test machine.
+const patience = time.Minute
+
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for until := time.Now().Add(20 * time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+	for until := time.Now().Add(patience); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -340,7 +349,7 @@ func TestWatch(t *testing.T) {
 			t.Errorf("exit code %d, want 1", got)
 		}
 		contains(t, out.String(), "This sync deletes 10 of the", "syn --yes")
-	case <-time.After(20 * time.Second):
+	case <-time.After(patience):
 		t.Errorf("it did not stop:\n%s", out)
 	}
 	if !there.has("many/3") {
@@ -367,59 +376,27 @@ func freePort(t *testing.T) string {
 	return port
 }
 
+// TestPaired pairs with the short code, for the same network.
 func TestPaired(t *testing.T) {
 	t.Parallel()
 	host, guest := newMachine(t, "desktop"), newMachine(t, "laptop")
 	host.write("notes.txt", "from the desktop")
 	host.write("syn.yml", "run: echo built > built.txt\n")
 	port := freePort(t)
-
-	pair := func(args ...string) (code string, done func() string) {
+	pair := func(args ...string) *pairing {
 		t.Helper()
-		cmd := host.command(append([]string{"pair", "--port", port}, args...)...)
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var errs bytes.Buffer
-		cmd.Stderr = &errs
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		lines := bufio.NewReader(out)
-		form := regexp.MustCompile(`syn join (\S+) (\d+-\w+-\w+)`)
-		for {
-			line, err := lines.ReadString('\n')
-			if m := form.FindStringSubmatch(line); m != nil {
-				code = m[2]
-				break
-			}
-			if err != nil {
-				cmd.Wait()
-				t.Fatalf("no code: %s", errs.String())
-			}
-		}
-		return code, func() string {
-			rest, _ := io.ReadAll(lines)
-			cmd.Wait()
-			return string(rest) + errs.String()
-		}
+		return host.pair(append([]string{"--port", port, "--address", "127.0.0.1", "--no-ssh-key"}, args...)...)
 	}
-	host.env = append(host.env, "SSH_CONNECTION=203.0.113.9 50000 10.0.0.4 22", "USER=me")
-	code, done := pair()
-	defer host.syn("serve", "--stop")
+	p := pair()
 	contains(t, guest.run(1, "join", "127.0.0.1:"+port, "1-zebra-zebra"), "wrong", "void")
-	out := done()
-	contains(t, out, "did not get in: wrong code")
-	if hint := "syn link me@<address>:" + host.dir + "\n"; strings.Contains(out, hint) != (runtime.GOOS != "windows") {
-		t.Errorf("the shorter way for someone who is logged in with ssh:\n%s", out)
-	}
-	contains(t, guest.run(1, "join", "127.0.0.1:"+port, code), "not waiting")
+	p.ends(1)
+	contains(t, p.String(), "did not get in: wrong code")
+	contains(t, guest.run(1, "join", "127.0.0.1:"+port, p.short), "still waiting there")
 
-	code, done = pair()
-	contains(t, guest.syn("join", "127.0.0.1:"+port, code), "Connected", "desktop", "receive 2 files")
-	contains(t, done(), "laptop (127.0.0.1) can now sync")
-	contains(t, guest.syn(), "+ notes.txt", "does not allow")
+	p = pair()
+	contains(t, guest.syn("join", "127.0.0.1:"+port, p.short), "Connected", "desktop", "+ notes.txt", "2 received", "does not let this machine run commands")
+	p.ends(0)
+	contains(t, p.String(), "laptop (127.0.0.1) can now sync", "keeps running")
 	if guest.read("notes.txt") != "from the desktop" || host.has("built.txt") {
 		t.Error("the sync went wrong")
 	}
@@ -427,10 +404,11 @@ func TestPaired(t *testing.T) {
 	contains(t, host.syn("list"), "<-- laptop")
 
 	// Pairing again can add the permission to run tasks.
+	host.syn("unlink")
 	guest.syn("unlink")
-	code, done = pair("--allow-run")
-	guest.syn("join", "127.0.0.1:"+port, code)
-	done()
+	p = pair("--allow-run")
+	guest.syn("join", "127.0.0.1:"+port, p.short)
+	p.ends(0)
 	guest.write("notes.txt", "from the laptop")
 	contains(t, guest.syn(), "$ echo built > built.txt", "done")
 	if !strings.Contains(host.read("built.txt"), "built") || host.read("notes.txt") != "from the laptop" {
@@ -438,7 +416,7 @@ func TestPaired(t *testing.T) {
 	}
 
 	contains(t, host.syn("unlink"), "laptop can no longer sync")
-	contains(t, guest.run(1), "pair again")
+	contains(t, guest.run(1), "may not sync with desktop any more")
 }
 
 // unix returns a machine whose other side is reached through a shell, the way

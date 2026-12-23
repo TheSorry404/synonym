@@ -10,37 +10,31 @@ deployment pipeline, but that you still edit in one place and run in another.
 
 [中文说明](README.zh-CN.md)
 
+On the server, in the folder for the project:
+
 ```console
-$ cd blog
-$ syn link root@example.com:~/blog
-Installing synonym on example.com (linux/amd64, 3.8 MB)
-Connected /home/me/blog to example.com:/root/blog (new).
-The first sync will send 12 files (3.2 MB) and delete nothing.
-To build or start this project on example.com after each sync: syn init
+$ syn pair
+On the other machine, go to the folder for this project and paste this line:
 
-Run syn to sync.
+  syn join 3IippuUalaAX8CnVLD18pRbgJPaF6GheJFUmrWkRiIYEYd6n2bnxQR9v4uUspH0zI2
+```
 
-$ syn init
-Found package.json, so this goes into syn.yml:
+On your computer, paste it:
 
-    start: npm start
-
-Change it as you like. It takes effect with the next syn.
-
-$ syn
-To example.com:
+```console
+$ syn join 3IippuUalaAX8CnVLD18pRbgJPaF6GheJFUmrWkRiIYEYd6n2bnxQR9v4uUspH0zI2
+Connected /home/me/blog to server:/root/blog.
+To server:
   + index.html
   + package.json
   + server.js
   ...
-Synced with example.com: 13 sent, 0 received, 1.6s.
-Running syn.yml on example.com
-  $ npm start
-  running after 2.2s
+Synced with server: 12 sent, 0 received, 1.6s.
 ```
 
-From then on, `syn` is the only command you need. Run it after you changed
-something, on either side.
+That was all. The line says where the server is and lets your computer in, once.
+From then on, `syn` is the only command you need. Run it on your computer after you
+changed something, on either side.
 
 ## Why not just...
 
@@ -94,49 +88,59 @@ into any folder on your `PATH`.
 There is no apt, yum or snap package. If Ubuntu suggests `snap install syn`, that is
 a different program.
 
-**You do not install anything on the server.** `syn link` copies synonym there, into
-`~/.synonym`. If you want to type `syn` there, too, run this on it once:
-
-```sh
-ln -sf ~/.synonym/bin/syn /usr/local/bin/syn
-```
-
 ## Connect two machines
 
 The machine you type `syn` on connects directly to the other one. Nothing goes
 through a service in between.
 
-**A server you reach with ssh.** If `ssh root@example.com` works, this does too.
-Your keys, your `~/.ssh/config` and password prompts are used as usual. Everything
-goes through that ssh connection, so no other port has to be open.
+### With a code
+
+Install synonym on both machines. Run `syn pair` on the one that is always on, in
+the folder for the project, and paste the line it shows on the other one. The code
+works once and for ten minutes.
+
+You do not have to be in the right folder when you paste. If there are other files
+where you are, the project gets a new folder of its own, unless you want it to be
+mixed with them. The first sync never deletes anything.
+
+How the two get together depends on the machine that shows the code:
+
+- **It has an ssh server**, like almost every server. Everything goes through that, so
+  no other port has to be open. If your computer can log in there already, synonym
+  uses that login. If not, for example because the server is new, the code brings its
+  own key: `syn pair` adds a line to `~/.ssh/authorized_keys` that lets it in. This
+  key can sync that one folder and nothing else, and `syn unlink` on the server takes
+  it out again.
+- **It has none**, like most PCs. Then it listens on TCP port 7420. On the same
+  network that works right away. From anywhere else, that port has to be open in its
+  firewall, which cloud providers call a security group.
+
+If there is neither ssh nor an open port, the other machine cannot get in, whatever is
+in the code. Turn it around, then: `syn pair` on the machine that can be reached, and
+`syn join` on the other.
+
+A machine in a data center or behind a router does not know its own public address.
+`syn pair` asks `checkip.amazonaws.com` and `icanhazip.com` for it. If you would
+rather say it yourself, or use a name: `syn pair --address example.com`.
+
+### With your ssh login
+
+If `ssh root@example.com` works, this does too, and nothing has to be installed or
+run on the server first. synonym copies itself there, into `~/.synonym`. Your keys,
+your `~/.ssh/config` and password prompts are used as usual.
 
 ```sh
 syn link root@example.com:~/blog
 ```
 
-**Any other machine**, such as a PC on your network. On the one that stays on:
-
-```console
-$ syn pair
-On the other machine, in the folder to sync, run:
-
-    syn join 7-tiger-piano
-```
-
-The code works once and for ten minutes, and a wrong guess voids it. On the same
-network the machines find each other. After that they recognize each other by their
-keys and talk over an encrypted connection.
-
-The machine that showed the code listens on TCP port 7420. To join it from another
-network, open that port in its firewall (cloud providers call it a security group)
-and type its public name or address. `syn pair` can only show the one it has inside
-its own network, which does not work from outside:
+This only connects the two and says what the first `syn` will do. If you want to
+type `syn` on the server, too, run this there once:
 
 ```sh
-syn join example.com 7-tiger-piano
+ln -sf ~/.synonym/bin/syn /usr/local/bin/syn
 ```
 
-If the machine has ssh, `syn link` spares you all of this.
+### With something else
 
 **Anything that can start a shell**, for example a container:
 
@@ -176,7 +180,26 @@ work.
 
 ## Build and run
 
-`syn init` looks at the project and writes a `syn.yml`. The simplest one is:
+`syn init` looks at the project and writes a `syn.yml`:
+
+```console
+$ syn init
+Found package.json, so this goes into syn.yml:
+
+    start: npm start
+
+Change it as you like. It takes effect with the next syn.
+
+$ syn
+To server:
+  + syn.yml
+Synced with server: 1 sent, 0 received, 0.4s.
+Running syn.yml on server
+  $ npm start
+  running after 2.2s
+```
+
+The simplest one has a single line:
 
 ```yaml
 start: npm start
@@ -238,9 +261,9 @@ Files that are not synced are never overwritten or deleted either.
   half of the files on a side asks first.
 - A sync can be interrupted at any moment. No file is ever half written, and
   running `syn` again finishes the job.
-- Only the machine that is linked to runs `syn.yml`, never the one you type `syn`
-  on. A machine that was paired with a code only does it if you allowed that with
-  `syn pair --allow-run`.
+- Only the other machine runs `syn.yml`, never the one you type `syn` on. If yours
+  has no ssh login of its own there, it first has to be allowed: run
+  `syn pair --allow-run` on the other machine, in the folder.
 
 These are tested by simulating thousands of edits, cut connections and killed
 processes; see [docs/design.md](docs/design.md) for how it works.
@@ -248,8 +271,7 @@ processes; see [docs/design.md](docs/design.md) for how it works.
 There are limits. synonym syncs two sides, not three or more. It is not a backup:
 the history is deleted after 30 days, and a file you delete on one side is deleted
 on the other. Ownership and permissions other than "executable" are not synced.
-A server needs Linux or macOS to be reached with ssh; Windows works on both sides
-with `syn pair`.
+Windows works on both sides, too, but not as a server that is reached with ssh.
 
 ## Build it yourself
 

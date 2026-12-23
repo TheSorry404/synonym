@@ -17,5 +17,3 @@ func inheritOwner(root *os.Root, path string, like os.FileInfo) {
 		root.Lchown(path, int(st.Uid), int(st.Gid))
 	}
 }
-
-func transient(error) bool { return false }

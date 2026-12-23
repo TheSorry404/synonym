@@ -31,34 +31,63 @@ type Session struct {
 	ctx  context.Context
 }
 
-// Connect opens the folder at path on the other end of a stream. The stream is
-// closed with the session, or as soon as ctx ends.
-func Connect(ctx context.Context, stream io.ReadWriteCloser, here *replica.Replica, path string, create bool) (*Session, error) {
+// Meet starts talking to the other end of a stream. The stream is closed with the
+// session, or as soon as ctx ends.
+func Meet(ctx context.Context, stream io.ReadWriteCloser) (*Session, error) {
 	conn := wire.New(stream)
 	ctx, gone := context.WithCancelCause(ctx)
-	s := &Session{Here: here, conn: conn, ctx: ctx}
+	s := &Session{conn: conn, ctx: ctx}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	s.stop = func() {
 		stop()
 		gone(nil)
 	}
-	err := conn.AwaitGreeting()
-	if err == nil {
-		conn.KeepAlive(pingEvery)
-		conn.Watch(silenceLimit, func() { gone(ErrGone) })
-		err = s.call("open", openParams{wire.Protocol, Version, MachineName(), here.ID, path, create}, &s.There, nil)
+	if err := conn.AwaitGreeting(); err != nil {
+		s.Close()
+		return nil, err
 	}
+	conn.KeepAlive(pingEvery)
+	conn.Watch(silenceLimit, func() { gone(ErrGone) })
+	return s, nil
+}
+
+// Open brings together a folder here and one on the other side. It can be called
+// again to go on with another folder here.
+func (s *Session) Open(here *replica.Replica, path string, create bool) error {
+	if s.Here != nil {
+		s.Here.Unlock()
+	}
+	s.Here, s.There = here, Remote{}
+	return s.call("open", openParams{wire.Protocol, Version, MachineName(), here.ID, path, create}, &s.There, nil)
+}
+
+// Connect opens the folder at path on the other end of a stream.
+func Connect(ctx context.Context, stream io.ReadWriteCloser, here *replica.Replica, path string, create bool) (*Session, error) {
+	s, err := Meet(ctx, stream)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.Open(here, path, create); err != nil {
 		s.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
+// Claim uses a pairing code on the other side. It returns the folder that was
+// offered there and proof that this is the machine that made the code.
+func (s *Session) Claim(id string) (folder string, proof []byte, err error) {
+	var r claimReply
+	err = s.call("claim", claimParams{id, MachineName()}, &r, nil)
+	return r.Folder, r.Proof, err
+}
+
 // Close ends the session and gives up the lock on the folder here.
 func (s *Session) Close() error {
 	s.stop()
-	s.Here.Unlock()
+	if s.Here != nil {
+		s.Here.Unlock()
+	}
 	return s.conn.Close()
 }
 

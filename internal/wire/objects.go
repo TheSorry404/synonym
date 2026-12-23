@@ -10,6 +10,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/TheSorry404/synonym/internal/disk"
 	"github.com/TheSorry404/synonym/internal/object"
 )
 
@@ -238,7 +239,7 @@ func (r *Receiver) end(complete bool) error {
 		err = cerr
 	}
 	if err == nil && complete {
-		return os.Rename(in.f.Name(), r.Sink.IncomingPath(in.hash))
+		return disk.Rename(in.f.Name(), r.Sink.IncomingPath(in.hash))
 	}
 	os.Remove(in.f.Name())
 	if err == nil || errors.Is(err, errMismatch) || errors.Is(err, io.ErrUnexpectedEOF) {

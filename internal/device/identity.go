@@ -45,25 +45,34 @@ func homeFile(name string) (string, error) {
 	return filepath.Join(home, name), os.MkdirAll(home, 0o700)
 }
 
+// alone runs do while no other synonym process works on the same file.
+func alone(path string, do func() error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lock, err := replica.WaitLock(ctx, path+".lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	return do()
+}
+
 // Self loads this machine's identity, creating it the first time.
 func Self() (*Identity, error) {
 	path, err := homeFile("device.pem")
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	lock, err := replica.WaitLock(ctx, path+".lock")
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Unlock()
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		if data, err = newKey(); err == nil {
-			err = disk.WriteFile(path, data, 0o600)
+	var data []byte
+	err = alone(path, func() (err error) {
+		data, err = os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			if data, err = newKey(); err == nil {
+				err = disk.WriteFile(path, data, 0o600)
+			}
 		}
-	}
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +140,16 @@ func (id *Identity) config(check func(peer string) error, protos ...string) *tls
 	}
 }
 
+// mustBe accepts one machine only.
+func mustBe(device string) func(string) error {
+	return func(peer string) error {
+		if peer != device {
+			return ErrStranger
+		}
+		return nil
+	}
+}
+
 // Grant lets a paired machine sync a folder here.
 type Grant struct {
 	Device string    `json:"device"`
@@ -138,6 +157,8 @@ type Grant struct {
 	Folder string    `json:"folder"`
 	Run    bool      `json:"run"` // may also run syn.yml
 	Since  time.Time `json:"since"`
+	// Door is the ssh key of the machine if it comes in through a door.
+	Door string `json:"door,omitempty"`
 }
 
 // Grants lists who may sync what.
@@ -162,22 +183,17 @@ func editGrants(edit func([]Grant) []Grant) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	lock, err := replica.WaitLock(ctx, path+".lock")
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
-	list, err := Grants()
-	if err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(edit(list), "", "  ")
-	if err != nil {
-		return err
-	}
-	return disk.WriteFile(path, data, 0o600)
+	return alone(path, func() error {
+		list, err := Grants()
+		if err != nil {
+			return err
+		}
+		data, err := json.MarshalIndent(edit(list), "", "  ")
+		if err != nil {
+			return err
+		}
+		return disk.WriteFile(path, data, 0o600)
+	})
 }
 
 func addGrant(g Grant) error {
@@ -190,6 +206,21 @@ func addGrant(g Grant) error {
 		}
 		return append(out, g)
 	})
+}
+
+// AllowRun lets all machines that are paired with a folder run its syn.yml, and
+// returns those that could not do so before.
+func AllowRun(folder string) (now []Grant, err error) {
+	err = editGrants(func(list []Grant) []Grant {
+		for i, g := range list {
+			if g.Folder == folder && !g.Run {
+				list[i].Run = true
+				now = append(now, g)
+			}
+		}
+		return list
+	})
+	return now, err
 }
 
 // Revoke takes back all grants for a folder and returns them.

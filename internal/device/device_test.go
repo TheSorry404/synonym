@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,11 +35,12 @@ func TestCodes(t *testing.T) {
 		}
 		seen[w] = true
 	}
-	for range 200 {
-		c := newCode()
-		if got, _, ok := ParseCode(c); !ok || got != c {
-			t.Fatalf("%q does not parse", c)
+	for i := range 200 {
+		c := shortCode(bytes.Repeat([]byte{byte(i)}, seedSize))
+		if got, _, ok := ParseCode(c); !ok || got != c || seen[c] {
+			t.Fatalf("%q does not parse, or is there twice", c)
 		}
+		seen[c] = true
 	}
 	if code, number, ok := ParseCode("  17 Tiger  PIANO "); !ok || code != "17-tiger-piano" || number != "17" {
 		t.Errorf("got %q %q %v", code, number, ok)
@@ -55,6 +57,7 @@ func machine(t *testing.T, home string) {
 	t.Helper()
 	os.Setenv("SYNONYM_HOME", home)
 	os.Setenv("SYNONYM_NAME", filepath.Base(home))
+	os.Setenv("SYNONYM_SSH_DIR", home+"-ssh") // hands off the real one
 }
 
 type world struct {
@@ -98,7 +101,7 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) offer(run bool) *Offer {
 	w.t.Helper()
-	o, err := NewOffer(w.folder, run)
+	o, err := NewOffer(w.folder, run, false)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -184,7 +187,7 @@ func TestPairing(t *testing.T) {
 	if s, err := w.open(w.identity(filepath.Join(t.TempDir(), "stranger")), link, link.Path); err == nil {
 		s.Close()
 		t.Error("a stranger got in")
-	} else if !strings.Contains(err.Error(), "does not know this machine") {
+	} else if !strings.Contains(err.Error(), "may not sync with host any more") {
 		t.Error(err)
 	}
 	// Someone else at the address is not trusted either.
@@ -205,8 +208,8 @@ func TestPairing(t *testing.T) {
 
 func TestUnreachable(t *testing.T) {
 	for addr, want := range map[string]string{
-		"example.com":        "TCP port 7420 through?\nIf you can log in",
-		"203.0.113.7:8000":   "TCP port 8000 through?\nIf you can log in",
+		"example.com":        "TCP port 7420 through?",
+		"203.0.113.7:8000":   "TCP port 8000 through?",
 		"172.16.0.4":         "TCP port 7420 through?\n172.16.0.4 only works on the same network",
 		"192.168.1.20:8000":  "TCP port 8000 through?\n192.168.1.20 only works on the same network",
 		"[fe80::1%eth0]:800": "TCP port 800 through?",
@@ -260,6 +263,97 @@ func TestCodeIsUsedUp(t *testing.T) {
 	}
 	if g, _ := Grants(); len(g) != 1 || !g[0].Run {
 		t.Errorf("grants: %+v", g)
+	}
+}
+
+// TestOneTaker lets many try to take the same offer.
+func TestOneTaker(t *testing.T) {
+	machine(t, filepath.Join(t.TempDir(), "host"))
+	for range 8 {
+		o, err := NewOffer("/x", false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan *Offer)
+		for range 6 {
+			go func() {
+				currentOffer()
+				got <- takeOffer("")
+			}()
+		}
+		n := 0
+		for range 6 {
+			if taken := <-got; taken != nil && taken.Code == o.Code {
+				n++
+			}
+		}
+		if n != 1 || currentOffer() != nil {
+			t.Fatalf("%d got the offer, and this is left: %v", n, currentOffer())
+		}
+	}
+}
+
+// TestLongCode uses long codes at several addresses, without ssh.
+func TestLongCode(t *testing.T) {
+	w := newWorld(t)
+	_, number, _ := net.SplitHostPort(w.addr)
+	port, _ := strconv.Atoi(number)
+	guest := w.identity(w.guest)
+	ctx := context.Background()
+	invite := func(o *Offer) *Invite {
+		return &Invite{Seed: o.Seed, Addrs: []string{"localhost", "127.0.0.1"}, Port: port}
+	}
+
+	// The two addresses lead to the same machine, and the code works only once.
+	for range 5 {
+		o := w.offer(false)
+		link, err := guest.accept(ctx, invite(o))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := append([]string{link.Target}, link.Also...)
+		sort.Strings(all)
+		if want := []string{"127.0.0.1:" + number, "localhost:" + number}; !slices.Equal(all, want) || link.HostKey != "" {
+			t.Errorf("link: %+v", link)
+		}
+	}
+
+	// A code that is not the newest one does not harm the newest one.
+	old, current := invite(w.offer(false)), w.offer(false)
+	if _, err := guest.accept(ctx, old); !errors.Is(err, ErrUsed) {
+		t.Errorf("an old code: %v", err)
+	}
+	link, err := guest.accept(ctx, invite(current))
+	if err != nil {
+		t.Fatalf("the new code: %v", err)
+	}
+
+	// The machine has moved to another place that is known.
+	link.Target, link.Also = "127.0.0.1:1", []string{"localhost:1", w.addr}
+	conn, err := guest.dial(ctx, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if link.Target != w.addr || !slices.Equal(link.Also, []string{"127.0.0.1:1", "localhost:1"}) {
+		t.Errorf("the link has become %+v", link)
+	}
+
+	// Nobody there.
+	in := invite(w.offer(false))
+	in.Port = 1
+	_, err = guest.accept(ctx, in)
+	if err == nil || !strings.Contains(err.Error(), "  127.0.0.1  port 1: ") || !strings.Contains(err.Error(), "TCP port 1 has to be open") {
+		t.Errorf("a wrong port: %v", err)
+	}
+	// It is this machine itself.
+	if _, err := w.identity(w.host).accept(ctx, invite(w.offer(false))); err == nil || !strings.Contains(err.Error(), "of this machine itself") {
+		t.Errorf("its own code: %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := guest.accept(canceled, invite(w.offer(false))); !errors.Is(err, context.Canceled) {
+		t.Errorf("after Ctrl-C: %v", err)
 	}
 }
 
@@ -373,7 +467,7 @@ func TestSearch(t *testing.T) {
 	probe.Close()
 	go answerSearches(ctx, DefaultPort, self)
 	time.Sleep(100 * time.Millisecond)
-	o, err := NewOffer("/x", false)
+	o, err := NewOffer("/x", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

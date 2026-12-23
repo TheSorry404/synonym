@@ -8,36 +8,29 @@
 
 [English](README.md)
 
+在服务器上，进到放项目的文件夹：
+
 ```console
-$ cd blog
-$ syn link root@example.com:~/blog
-Installing synonym on example.com (linux/amd64, 3.8 MB)
-Connected /home/me/blog to example.com:/root/blog (new).
-The first sync will send 12 files (3.2 MB) and delete nothing.
-To build or start this project on example.com after each sync: syn init
+$ syn pair
+On the other machine, go to the folder for this project and paste this line:
 
-Run syn to sync.
+  syn join 3IippuUalaAX8CnVLD18pRbgJPaF6GheJFUmrWkRiIYEYd6n2bnxQR9v4uUspH0zI2
+```
 
-$ syn init
-Found package.json, so this goes into syn.yml:
+把那一行复制到你自己的电脑上，回车：
 
-    start: npm start
-
-Change it as you like. It takes effect with the next syn.
-
-$ syn
-To example.com:
+```console
+$ syn join 3IippuUalaAX8CnVLD18pRbgJPaF6GheJFUmrWkRiIYEYd6n2bnxQR9v4uUspH0zI2
+Connected /home/me/blog to server:/root/blog.
+To server:
   + index.html
   + package.json
   + server.js
   ...
-Synced with example.com: 13 sent, 0 received, 1.6s.
-Running syn.yml on example.com
-  $ npm start
-  running after 2.2s
+Synced with server: 12 sent, 0 received, 1.6s.
 ```
 
-之后只要记住 `syn` 这一条命令。哪边改了都行，改完跑一下。
+这就好了。服务器在哪、怎么进去，都在那串码里，不用输地址，也不用输路径。之后只要记住 `syn` 这一条命令：哪边改了都行，改完在电脑上跑一下。
 
 ## 为什么不直接用……
 
@@ -77,40 +70,40 @@ curl -fLo syn.zip https://github.com/TheSorry404/synonym/releases/latest/downloa
 
 目前没有 apt、yum 或 snap 包。如果 Ubuntu 提示你 `snap install syn`，那是另一个无关的程序。
 
-**服务器上什么都不用装。** `syn link` 会把 synonym 复制过去，放在 `~/.synonym` 里。如果想在服务器上也能直接敲 `syn`，在那边运行一次：
-
-```sh
-ln -sf ~/.synonym/bin/syn /usr/local/bin/syn
-```
-
 ## 连接两台机器
 
 你敲 `syn` 的那台会直接连到另一台，中间不经过任何第三方服务。
 
-**能用 ssh 登录的服务器。** 只要 `ssh root@example.com` 能登上去，这个就能用。密钥、`~/.ssh/config`、输密码，都和平时一样。所有数据都走这条 ssh 连接，不需要再开别的端口。
+### 用配对码
+
+两台机器都装好 synonym。在一直开着的那台上，进到项目文件夹运行 `syn pair`，把它显示的那一行粘贴到另一台上。码只能用一次，十分钟内有效。
+
+粘贴的时候不用特意先进到对的文件夹。如果当前文件夹里是别的东西，synonym 会给项目新建一个文件夹，除非你说就要混在一起。第一次同步不会删除任何东西。
+
+两台机器怎么连上，取决于显示码的那台：
+
+- **它开着 ssh**，服务器基本都是这样。所有数据都走 ssh，不用再开别的端口。如果你的电脑本来就能 ssh 登录上去，就直接用这个登录。如果不能，比如是台从没连过的新服务器，码里自带一把钥匙：`syn pair` 会在 `~/.ssh/authorized_keys` 里加一行让它进来。这把钥匙只能同步这一个文件夹，别的什么都干不了，在服务器上运行 `syn unlink` 就会把它删掉。
+- **它没有 ssh**，比如普通电脑。这时它监听 TCP 7420 端口。在同一个网络里直接能连；要从别的网络连过来，得在它的防火墙（云服务器上叫"安全组"）里放行这个端口。
+
+如果既没有 ssh，端口也没开，那码里写什么都没用，外面就是进不来。这时反过来就行：在能被连到的那台上运行 `syn pair`，在另一台上 `syn join`。
+
+云服务器和路由器后面的机器不知道自己的公网 IP，所以 `syn pair` 会去问 `checkip.amazonaws.com` 和 `icanhazip.com`。不想让它问，或者想用域名，就自己写上：`syn pair --address example.com`。
+
+### 用你自己的 ssh 登录
+
+只要 `ssh root@example.com` 能登上去，这个就能用，服务器上什么都不用先装，也不用先运行什么：synonym 会把自己复制过去，放在 `~/.synonym` 里。密钥、`~/.ssh/config`、输密码，都和平时一样。
 
 ```sh
 syn link root@example.com:~/blog
 ```
 
-**没有 ssh 的机器**，比如局域网里的另一台电脑。在一直开着的那台上运行：
-
-```console
-$ syn pair
-On the other machine, in the folder to sync, run:
-
-    syn join 7-tiger-piano
-```
-
-配对码只能用一次，十分钟内有效，猜错一次就作废。在同一个网络里，两台机器会自己找到对方。配对之后两边靠密钥互相认识，传输全程加密。
-
-显示配对码的那台会监听 TCP 7420 端口。要从别的网络连过来，得在它的防火墙（云服务器上叫"安全组"）里放行这个端口，并且填它的公网域名或 IP。`syn pair` 只看得到自己的内网地址，那个地址从外面是连不上的：
+它只负责连上，并告诉你第一次 `syn` 会做什么。如果想在服务器上也能直接敲 `syn`，在那边运行一次：
 
 ```sh
-syn join example.com 7-tiger-piano
+ln -sf ~/.synonym/bin/syn /usr/local/bin/syn
 ```
 
-如果那台机器有 ssh，用 `syn link` 就不用操心这些。
+### 用别的方式
 
 **任何能打开一个 shell 的东西**，比如容器：
 
@@ -146,7 +139,26 @@ syn resolve config.json --mine      # 用我的；或者 --theirs 用对方的
 
 ## 编译和运行
 
-`syn init` 会看一眼你的项目，写好一个 `syn.yml`。最简单的就一行：
+`syn init` 会看一眼你的项目，写好一个 `syn.yml`：
+
+```console
+$ syn init
+Found package.json, so this goes into syn.yml:
+
+    start: npm start
+
+Change it as you like. It takes effect with the next syn.
+
+$ syn
+To server:
+  + syn.yml
+Synced with server: 1 sent, 0 received, 0.4s.
+Running syn.yml on server
+  $ npm start
+  running after 2.2s
+```
+
+最简单的就一行：
 
 ```yaml
 start: npm start
@@ -197,11 +209,11 @@ tasks:
 - 覆盖或删除一个文件之前，它的内容一定已经存进那台机器的历史里。
 - 第一次同步不会删除任何东西。之后如果某次同步要删掉一边超过一半的文件，会先问你。
 - 同步随时可以中断。不会留下写了一半的文件，再跑一次 `syn` 就接着做完。
-- `syn.yml` 只在被连接的那台机器上执行，绝不在你敲 `syn` 的这台上执行。用配对码连接的机器，只有你加了 `syn pair --allow-run` 才会执行。
+- `syn.yml` 只在对面那台机器上执行，绝不在你敲 `syn` 的这台上执行。如果你的电脑没有对面的 ssh 登录，得先在对面的项目文件夹里运行 `syn pair --allow-run` 允许它。
 
 这些都有测试：模拟成千上万次编辑、断线和强行结束进程。原理见 [docs/design.md](docs/design.md)（英文）。
 
-也有做不到的。synonym 只同步两边，不支持三台以上。它不是备份：历史只留 30 天，一边删掉的文件另一边也会删。除了"可执行"以外的权限和文件归属不会同步。通过 ssh 连接的服务器需要是 Linux 或 macOS；Windows 两边都能用，但要用 `syn pair`。
+也有做不到的。synonym 只同步两边，不支持三台以上。它不是备份：历史只留 30 天，一边删掉的文件另一边也会删。除了"可执行"以外的权限和文件归属不会同步。Windows 两边都能用，只是不能当作通过 ssh 连接的服务器。
 
 ## 自己编译
 

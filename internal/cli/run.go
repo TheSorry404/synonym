@@ -121,7 +121,7 @@ func (a *app) runAfter(s *engine.Session, rep *engine.Report) (bool, error) {
 	where := s.Here.Link.Name
 	if s.There.NoTasks {
 		if s.Here.Link.Kind == "device" {
-			a.tell("%s was not run, because %s does not allow this machine to run commands. To allow it, pair again with: syn pair --allow-run", tasks.FileName, where)
+			a.tell("%s was not run, because %s does not let this machine run commands. To allow it, run there, in that folder: syn pair --allow-run", tasks.FileName, where)
 		}
 		return true, nil
 	}

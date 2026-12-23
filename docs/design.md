@@ -78,13 +78,15 @@ gives up.
 ## What is stored
 
 Everything lives in `~/.synonym` on each machine, and nothing in the project
-except the `.synignore` and `syn.yml` that you write yourself.
+except the `.synignore` and `syn.yml` that you write yourself. `syn pair` can also
+add lines to `~/.ssh/authorized_keys`; see below.
 
 ```
 ~/.synonym/
   bin/syn-<id>            the program, on machines you linked to
   device.pem              this machine's key, if you use pairing
   grants.json             who may sync which folder
+  offer.json              the code that is waiting to be used
   folders/<name>-<id>/
     folder.json           where the folder is and what it is linked to
     index                 size, timestamps and hash of every file
@@ -114,13 +116,67 @@ is missing, the right program is sent through the same connection, and versions
 that nobody used for a week are deleted. This works with everything that can start
 a shell, and does not depend on quoting rules.
 
-**Paired machines** talk directly over TLS 1.3. Each has an Ed25519 key, and only
-accepts the key it was paired with. Certificate authorities are not involved.
+**Paired machines** talk over TLS 1.3. Each has an Ed25519 key, and only accepts the
+key it was paired with. Certificate authorities are not involved. The connection goes
+to TCP port 7420 or through a door in the ssh server, see below.
 
-Pairing exchanges the keys. The code, for example `7-tiger-piano`, is short enough
-to type, so it must not be possible to try many. It is used in a
-password-authenticated key exchange ([pake](https://github.com/schollz/pake)),
-which means that
+## Pairing
+
+### What is in a code
+
+The long code is a number written with digits and letters:
+
+| | |
+|---|---|
+| 1 byte | version and flags |
+| 16 bytes | random seed |
+| 4 bytes each | up to three IPv4 addresses |
+| 4 bytes | beginning of the SHA-256 of the ssh host key |
+| text | user name, and ports and names if they are unusual |
+| 2 bytes | checksum, to notice a code that was not copied completely |
+
+Everything secret is derived from the seed with HKDF: the short code, the key for the
+door, and the proof that the right machine answered. The seed is used for one
+pairing, which has to happen within ten minutes.
+
+### The ways in
+
+`syn join` tries these in order.
+
+1. **A login of its own.** If the host key is in `~/.ssh/known_hosts`, this machine
+   has been there before. A server can be in there under several names, and some may
+   be out of date, so all are asked for their host key at the same time, which needs no
+   login. Then synonym runs `ssh` under a name that still leads there, without asking
+   anyone for a password, and claims the code in that session. The result is the same
+   as with `syn link`. No key is added on the server.
+2. **The door.** Most servers can be reached on one port only, the one of ssh. While a
+   code is waiting, there is a line like this in `~/.ssh/authorized_keys` of the
+   account that runs `syn pair`:
+
+   ```
+   restrict,command="/usr/local/bin/syn serve --stdio --door" ssh-ed25519 AAAA... synonym-0a1b2c3d4e5f waiting-for-a-code
+   ```
+
+   Whoever has the key gets to talk to that one program, whatever they ask for. No
+   shell, no files, no forwarding. The program does what the server on port 7420
+   does, so everything that follows is the same: TLS, the key exchange, and access to
+   one folder. ssh only carries it past the firewall. This is why it does not matter
+   that the joining machine has never seen the server's host key.
+
+   After pairing, the line for the code is replaced by one for the key of the machine
+   that joined. `syn pair` checks that the door really opens before it shows the code.
+   Other lines in the file are never changed.
+3. **Port 7420**, directly.
+
+2 and 3 are tried at all addresses at once, but the code is only used on one
+connection at a time, because it works once. Before any of this, `syn join` checks that
+the folder here can be used, so that a code is not wasted on the wrong folder.
+
+### The short code
+
+`7-tiger-piano` is short enough to type, so it must not be possible to try many. It
+is used in a password-authenticated key exchange
+([pake](https://github.com/schollz/pake)), which means that
 
 - someone who listens in learns nothing they could test guesses against,
 - someone who connects gets one guess out of 65536, and then the code is void,
@@ -128,15 +184,25 @@ which means that
   because the TLS keys of both ends are part of the exchange.
 
 The number in front is not secret. It is used to find the right machine on the
-local network.
+local network. A long code ends in the same exchange, with the short code that
+belongs to it.
+
+### Asking for the address
+
+A machine in a data center or behind a router only knows its private address. If that
+is all it has, `syn pair` asks `checkip.amazonaws.com` and `icanhazip.com` from which
+address it came. The request contains nothing else. `--address` avoids it.
 
 ## Who may do what
 
 - A machine that can log in with ssh can do anything there already, so synonym
   adds no restrictions.
-- A paired machine can sync the one folder it was paired for. It can only run
-  `syn.yml` if it was paired with `--allow-run`, because whoever can change
-  `syn.yml` and have it run can do anything on that machine.
+- A machine that was paired through a door or directly can sync the one folder it was
+  paired for. It can only run `syn.yml` if that was allowed with `--allow-run`,
+  because whoever can change `syn.yml` and have it run can do anything on that
+  machine.
+- Whoever gets hold of a long code before it is used can pair instead of you. It is
+  void after that, so you would notice. Treat it like a password for ten minutes.
 - `syn.yml` never runs on the machine that starts the sync. Otherwise a server
   that was broken into could take over the machines that sync with it.
 
@@ -150,9 +216,9 @@ local network.
   the same.
 - Processes are killed in the middle of real syncs.
 - Pairing is tested against wrong codes, a machine in the middle, unknown
-  machines, and garbage.
-- In CI, all of it runs on Linux, macOS and Windows, and against a real ssh server
-  and a bare Alpine container.
+  machines, and garbage, and with an ssh server that is part of the tests.
+- In CI, all of it runs on Linux, macOS and Windows, and against a real ssh server,
+  with and without a login, and a bare Alpine container.
 - The installers run in CI, too, with every shell they know. After a release, the
   commands from the README are run on new machines.
 

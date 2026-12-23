@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/netip"
+	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -138,6 +141,11 @@ func broadcastAddrs() []net.IP {
 
 func localNets() []*net.IPNet {
 	var out []*net.IPNet
+	eachNet(func(_ net.Interface, n *net.IPNet) { out = append(out, n) })
+	return out
+}
+
+func eachNet(f func(net.Interface, *net.IPNet)) {
 	ifs, _ := net.Interfaces()
 	for _, i := range ifs {
 		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
@@ -146,30 +154,54 @@ func localNets() []*net.IPNet {
 		addrs, _ := i.Addrs()
 		for _, a := range addrs {
 			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && len(n.Mask) == 4 && n.IP.IsGlobalUnicast() {
-				out = append(out, n)
+				f(i, n)
 			}
 		}
 	}
-	return out
 }
+
+var (
+	// Addresses from providers that have too few of them, and of some VPNs.
+	shared = netip.MustParsePrefix("100.64.0.0/10")
+	// Proxy programs invent addresses in this range.
+	invented = netip.MustParsePrefix("198.18.0.0/15")
+	// Networks between a machine and its own containers or virtual machines.
+	inside = regexp.MustCompile(`(?i)^(docker|podman|br-|veth|virbr|lxc|lxd|cni|cali|flannel|kube|vmnet|vmware|vboxnet|virtualbox)`)
+)
 
 // Private reports whether an address only means something on its own network.
 func Private(host string) bool {
-	ip := net.ParseIP(host)
-	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	ip, err := netip.ParseAddr(host)
+	return err == nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback() || shared.Contains(ip))
 }
 
-// Address returns the address other machines on the network most likely reach this
-// one at. A server in a data center often does not know its public address.
-func Address() string {
+// Addresses returns where other machines on the same networks can reach this one,
+// the most likely address first. A server in a data center often does not know
+// its public address; see PublicAddress.
+func Addresses() []string {
+	var out []string
+	add := func(ip net.IP) {
+		a, _ := netip.AddrFromSlice(ip)
+		if a = a.Unmap(); a.IsGlobalUnicast() && !invented.Contains(a) && !slices.Contains(out, a.String()) {
+			out = append(out, a.String())
+		}
+	}
 	// Connecting a UDP socket sends nothing; it only makes the system choose
 	// the interface it would use.
-	if conn, err := net.Dial("udp4", "192.0.2.1:9"); err == nil {
-		defer conn.Close()
-		return conn.LocalAddr().(*net.UDPAddr).IP.String()
+	chosen := func(network, somewhere string) {
+		if conn, err := net.Dial(network, somewhere); err == nil {
+			add(conn.LocalAddr().(*net.UDPAddr).IP)
+			conn.Close()
+		}
 	}
-	if nets := localNets(); len(nets) > 0 {
-		return nets[0].IP.String()
+	chosen("udp4", "192.0.2.1:9")
+	eachNet(func(i net.Interface, n *net.IPNet) {
+		if !inside.MatchString(i.Name) {
+			add(n.IP)
+		}
+	})
+	if len(out) == 0 {
+		chosen("udp6", "[2001:db8::1]:9")
 	}
-	return "this-machine"
+	return out
 }

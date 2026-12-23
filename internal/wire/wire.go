@@ -174,10 +174,13 @@ func (e *ErrNoGreeting) Error() string {
 func (e *ErrNoGreeting) Unwrap() error { return e.Err }
 
 // AwaitGreeting reads up to and including the greeting.
-func (c *Conn) AwaitGreeting() error {
+func (c *Conn) AwaitGreeting() error { return SkipToGreeting(c.r) }
+
+// SkipToGreeting reads up to and including a greeting.
+func SkipToGreeting(r io.ByteReader) error {
 	var seen []byte
 	for {
-		b, err := c.r.ReadByte()
+		b, err := r.ReadByte()
 		if err != nil {
 			return &ErrNoGreeting{string(seen[:min(len(seen), 300)]), err}
 		}

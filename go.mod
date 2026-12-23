@@ -6,6 +6,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/schollz/pake/v3 v3.2.2
 	go.yaml.in/yaml/v3 v3.0.6
+	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )

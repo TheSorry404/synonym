@@ -16,6 +16,9 @@ import (
 type Options struct {
 	Say   func(string)            // something worth telling
 	Meter func(sent, total int64) // synonym itself is being sent over
+	// Quiet makes ssh fail where it would otherwise ask for a password or
+	// whether to trust a host.
+	Quiet bool
 }
 
 // Dial connects to the synonym on the other side, installing it first where that
@@ -31,7 +34,11 @@ func Dial(ctx context.Context, link *replica.Link, opt Options) (io.ReadWriteClo
 	case "ssh":
 		// The keep-alive options only matter while ssh is connecting; after
 		// that both sides watch the connection themselves.
-		return overShell(ctx, link, []string{"ssh", "-T", "-o", "ConnectTimeout=20", "--", link.Target, "sh"}, opt)
+		argv := []string{"ssh", "-T", "-o", "ConnectTimeout=20"}
+		if opt.Quiet {
+			argv = []string{"ssh", "-T", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes"}
+		}
+		return overShell(ctx, link, append(argv, "--", link.Target, "sh"), opt)
 	case "command":
 		return overShell(ctx, link, append(append([]string(nil), link.Command...), "sh"), opt)
 	case "device":

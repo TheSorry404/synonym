@@ -247,3 +247,77 @@ tasks:
 		contains(t, here.syn(), "$ echo fine")
 	}
 }
+
+// TestServerPairing uses codes with the ssh server of this machine and the keys of
+// whoever runs it, so it is only for machines that are thrown away afterwards.
+// ssh to 127.0.0.1 has to work without a password, and bin/syn has to be there.
+func TestServerPairing(t *testing.T) {
+	if os.Getenv("SYN_TEST_SSHD") == "" {
+		t.Skip("changes ~/.ssh/authorized_keys; SYN_TEST_SSHD is not set")
+	}
+	program, err := filepath.Abs("../../bin/syn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(real, ".ssh", "authorized_keys")
+	keys := func() string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	before := keys()
+	there := newMachine(t, "server")
+	there.program = program
+	there.env = append(there.env, "SYNONYM_SSH_DIR=")
+	there.write("index.html", "hello")
+	there.write("syn.yml", "run: echo built > built.txt\n")
+	guest := func(home string) *machine {
+		m := newMachine(t, "laptop")
+		m.program = program
+		m.env = append(m.env, "HOME="+home, "SYNONYM_REMOTE_HOME="+there.home)
+		return m
+	}
+
+	// Someone without a login.
+	here := guest(t.TempDir())
+	p := there.pair("--address", "127.0.0.1")
+	contains(t, p.String(), "authorized_keys here lets it in")
+	if keys() == before {
+		t.Error("there is no door")
+	}
+	contains(t, here.syn("join", p.code), "to server:"+there.dir, "2 received", "syn pair --allow-run")
+	p.ends(0)
+	contains(t, p.String(), "comes in through ssh")
+	here.write("index.html", "changed")
+	contains(t, here.syn(), "1 sent")
+	if there.read("index.html") != "changed" || there.has("built.txt") {
+		t.Error("the sync went wrong, or syn.yml ran")
+	}
+	there.syn("pair", "--allow-run")
+	here.syn("run")
+	if !there.has("built.txt") {
+		t.Error("syn.yml did not run")
+	}
+	there.syn("unlink")
+	if keys() != before {
+		t.Errorf("the keys are not as before:\n%s", keys())
+	}
+	contains(t, here.run(1), "may not sync with server any more")
+
+	// Someone who can log in anyway.
+	here = guest(real)
+	p = there.pair("--address", "127.0.0.1")
+	contains(t, here.syn("join", p.code), "to 127.0.0.1:"+there.dir, "3 received")
+	p.ends(0)
+	contains(t, p.String(), "own ssh login")
+	contains(t, here.syn("run"), "done") // without asking for permission
+	if keys() != before {
+		t.Errorf("the keys are not as before:\n%s", keys())
+	}
+}
