@@ -264,30 +264,39 @@ func (o *output) String() string {
 	return o.buf.String()
 }
 
-// watch starts syn watch. The returned function ends it.
-func (m *machine) watch() (*output, func()) {
+// watch starts syn watch. The channel delivers the exit code if it ends before
+// the test does. Otherwise it gets a Ctrl-C then.
+func (m *machine) watch() (*output, <-chan int) {
 	m.t.Helper()
 	cmd, out := m.command("watch"), &output{}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		m.t.Fatal(err)
 	}
-	var once sync.Once
-	stop := func() {
-		once.Do(func() {
-			if runtime.GOOS == "windows" {
-				cmd.Process.Kill() // there is no other way to end it from here
-				cmd.Wait()
-				return
-			}
-			cmd.Process.Signal(os.Interrupt)
-			if err := cmd.Wait(); err != nil {
-				m.t.Errorf("Ctrl-C while watching: %v\n%s", err, out)
-			}
-		})
-	}
-	m.t.Cleanup(stop)
-	return out, stop
+	ended, code := make(chan struct{}), make(chan int, 1)
+	go func() {
+		cmd.Wait()
+		code <- cmd.ProcessState.ExitCode()
+		close(ended)
+	}()
+	m.t.Cleanup(func() {
+		select {
+		case <-ended:
+			return
+		default:
+		}
+		if runtime.GOOS == "windows" {
+			cmd.Process.Kill() // there is no other way to end it from here
+			<-ended
+			return
+		}
+		cmd.Process.Signal(os.Interrupt)
+		<-ended
+		if got := cmd.ProcessState.ExitCode(); got != 0 {
+			m.t.Errorf("Ctrl-C while watching: exit code %d\n%s", got, out)
+		}
+	})
+	return out, code
 }
 
 func TestWatch(t *testing.T) {
@@ -296,7 +305,7 @@ func TestWatch(t *testing.T) {
 	there := &machine{t: t, dir: here.dir + "-copy"}
 	here.write("a", "1")
 	here.syn("link", there.dir)
-	out, stop := here.watch()
+	out, code := here.watch()
 	eventually(t, "the first sync", func() bool { return there.read("a") == "1" })
 	eventually(t, "it says that it is watching", func() bool { return strings.Contains(out.String(), "Watching") })
 	here.write("a", "2")
@@ -325,11 +334,18 @@ func TestWatch(t *testing.T) {
 	}
 	eventually(t, "many files", func() bool { return there.has("many/9") })
 	os.RemoveAll(here.path("many"))
-	eventually(t, "it stops and says why", func() bool { return strings.Contains(out.String(), "syn --yes") })
+	select {
+	case got := <-code:
+		if got != 1 {
+			t.Errorf("exit code %d, want 1", got)
+		}
+		contains(t, out.String(), "This sync deletes 10 of the", "syn --yes")
+	case <-time.After(20 * time.Second):
+		t.Errorf("it did not stop:\n%s", out)
+	}
 	if !there.has("many/3") {
 		t.Error("files were deleted without asking")
 	}
-	stop()
 }
 
 func TestInit(t *testing.T) {
@@ -531,12 +547,14 @@ tasks:
 func TestWatchTasks(t *testing.T) {
 	t.Parallel()
 	here, there := unix(t)
-	here.write("syn.yml", "rollback: true\nrun: echo ran >> ../runs; grep -q good version\n")
+	here.write("syn.yml", "rollback: true\nrun: echo ran >> ../runs; sleep 2; grep -q good version\n")
 	here.write("version", "good 1")
 	here.syn("link", "--via", "env", there.dir)
 	out, _ := here.watch()
 	runs := func() int { return strings.Count(there.read("../runs"), "ran") }
 	eventually(t, "the first run", func() bool { return runs() == 1 })
+	there.write("note", "from there")
+	eventually(t, "a change there", func() bool { return here.read("note") == "from there" })
 	here.write("version", "bad")
 	eventually(t, "going back", func() bool { return strings.Contains(out.String(), "back on the earlier version") })
 	if got := there.read("version"); got != "good 1" {
@@ -567,13 +585,13 @@ func TestResume(t *testing.T) {
 		t.Fatalf("pkill: %v %s", err, out)
 	}
 	exec.Command("kill", "-KILL", pid[1]).Run()
-	eventually(t, "both are gone", func() bool { return !strings.Contains(here.syn("ps"), "running") })
+	eventually(t, "both are gone", func() bool { return strings.Contains(here.syn("ps"), " down ") })
 	contains(t, there.syn("resume"), "Started app in "+there.dir)
 	contains(t, here.syn("ps"), "running")
 
 	// The next sync starts it as well, even if nothing changed.
 	exec.Command("pkill", "-KILL", "-f", "supervise "+there.home).Run()
-	eventually(t, "the supervisor is gone", func() bool { return !strings.Contains(here.syn("ps"), "running") })
+	eventually(t, "the supervisor is gone", func() bool { return strings.Contains(here.syn("ps"), " down ") })
 	contains(t, here.syn(), "running")
 }
 

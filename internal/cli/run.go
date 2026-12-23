@@ -327,7 +327,7 @@ func (a *app) ps(args []string) error {
 			detail = fmt.Sprintf("pid %d", t.Pid)
 		}
 		if t.Restarts > 0 {
-			detail += fmt.Sprintf(", restarted %d times", t.Restarts)
+			detail += ", restarted " + map[bool]string{true: "once", false: fmt.Sprintf("%d times", t.Restarts)}[t.Restarts == 1]
 		}
 		if t.Status != "running" && t.Detail != "" {
 			detail = t.Detail

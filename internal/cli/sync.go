@@ -71,7 +71,8 @@ func (a *app) syncOnce(s *engine.Session, choose func(string) merge.Choice, run,
 		return nil, err
 	}
 	a.done()
-	attention := a.report(s, rep, time.Since(start), quiet)
+	a.took = time.Since(start)
+	attention := a.report(s, rep, a.took, quiet)
 	if err := s.Release(); err != nil {
 		return rep, err
 	}
@@ -628,10 +629,9 @@ func (a *app) watchOnce(r *replica.Replica) error {
 		stuck      = a.stuck
 	)
 	sync := func(quiet bool) error {
-		start := time.Now()
 		rep, err := a.syncOnce(s, nil, true, quiet)
 		last, seen = r.Tree, r.Tree
-		full = time.Now().Add(max(10*time.Second, 30*time.Since(start)))
+		full = time.Now().Add(max(10*time.Second, 20*a.took))
 		a.stuck = object.Hash{}
 		if errors.Is(err, errTasks) {
 			// Trying again would only fail again, or worse, bring back the

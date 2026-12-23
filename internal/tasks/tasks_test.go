@@ -326,10 +326,7 @@ func TestService(t *testing.T) {
 	}
 
 	get(port, "/crash")
-	eventually(t, "restart after a crash", func() bool { return get(port, "/") == "two" })
-	if l := List(p.state); l[0].Restarts != 1 {
-		t.Errorf("restarts not counted: %+v", l)
-	}
+	eventually(t, "a restart after the crash", func() bool { return List(p.state)[0].Restarts == 1 && get(port, "/") == "two" })
 	var logs bytes.Buffer
 	if err := Logs(context.Background(), p.state, "", 10, false, &logs); err != nil || !strings.Contains(logs.String(), "crashing") || !strings.Contains(logs.String(), "exited with code 3; starting again") {
 		t.Errorf("logs: %v\n%s", err, logs.String())

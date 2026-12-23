@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/TheSorry404/synonym/internal/device"
 	"github.com/TheSorry404/synonym/internal/engine"
@@ -39,6 +40,8 @@ type app struct {
 	yes bool
 	// said returns what the program carrying the connection complained about.
 	said func() string
+	// took is how long the last sync was, without running tasks.
+	took time.Duration
 	// complained is what the last sync had to complain about.
 	complained string
 	// stuck is the state of the folder for which a task failed while watching.
