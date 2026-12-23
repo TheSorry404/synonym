@@ -110,8 +110,9 @@ side asks, the other answers.
 **ssh and other commands.** synonym runs `ssh host sh` and types a command into
 that shell: run `~/.synonym/bin/syn-<id>`, or say what kind of system this is.
 `<id>` is a hash of the program, so both sides always run the same version. If it
-is missing, the right program is sent through the same connection. This works with
-everything that can start a shell, and does not depend on quoting rules.
+is missing, the right program is sent through the same connection, and versions
+that nobody used for a week are deleted. This works with everything that can start
+a shell, and does not depend on quoting rules.
 
 **Paired machines** talk directly over TLS 1.3. Each has an Ed25519 key, and only
 accepts the key it was paired with. Certificate authorities are not involved.

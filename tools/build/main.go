@@ -70,11 +70,12 @@ func main() {
 		log.Printf("%s  %.1f MB", path, float64(len(data))/1e6)
 		return
 	}
+	others := notices()
 	check(os.RemoveAll("dist"))
 	check(os.MkdirAll("dist", 0o755))
 	sums := make([]string, len(releases))
 	each(releases, func(i int, target string) {
-		name, data := pack(target, compile(target, *version, false))
+		name, data := pack(target, compile(target, *version, false), others)
 		check(os.WriteFile(filepath.Join("dist", name), data, 0o644))
 		sum := sha256.Sum256(data)
 		sums[i] = hex.EncodeToString(sum[:]) + "  " + name + "\n"
@@ -144,8 +145,53 @@ func compress(data []byte) []byte {
 	return out.Bytes()
 }
 
+// notices collects the licenses of everything that is compiled into the program.
+// They ask to be passed on along with it.
+func notices() []byte {
+	dirs := map[string]string{} // by name
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		cmd := exec.Command("go", "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}|{{.Dir}}{{end}}{{end}}", "./cmd/syn")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos)
+		out, err := cmd.Output()
+		check(err)
+		for _, line := range strings.Split(string(out), "\n") {
+			if name, dir, ok := strings.Cut(strings.TrimSpace(line), "|"); ok {
+				dirs[name] = dir
+			}
+		}
+	}
+	root, err := exec.Command("go", "env", "GOROOT").Output()
+	check(err)
+	dirs["The Go standard library"] = strings.TrimSpace(string(root))
+	names := make([]string, 0, len(dirs))
+	for name := range dirs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out bytes.Buffer
+	fmt.Fprintln(&out, "synonym contains the following software.")
+	for _, name := range names {
+		found := false
+		for _, file := range []string{"LICENSE", "NOTICE", "PATENTS"} {
+			text, err := os.ReadFile(filepath.Join(dirs[name], file))
+			if err != nil {
+				continue
+			}
+			found = found || file == "LICENSE"
+			line := strings.Repeat("=", 78)
+			fmt.Fprintf(&out, "\n%s\n%s: %s\n%s\n\n", line, name, file, line)
+			out.Write(bytes.TrimSpace(bytes.ReplaceAll(text, []byte("\r\n"), []byte("\n"))))
+			out.WriteString("\n")
+		}
+		if !found {
+			log.Fatalf("%s has no license in %s", name, dirs[name])
+		}
+	}
+	return out.Bytes()
+}
+
 // pack puts the program and its papers into an archive.
-func pack(target string, program []byte) (name string, data []byte) {
+func pack(target string, program, others []byte) (name string, data []byte) {
 	// No version in the name, so that a link to the latest release never changes.
 	base := "synonym-" + strings.ReplaceAll(target, "/", "-")
 	type file struct {
@@ -159,6 +205,7 @@ func pack(target string, program []byte) (name string, data []byte) {
 		check(err)
 		files = append(files, file{f, 0o644, text})
 	}
+	files = append(files, file{"THIRD-PARTY-LICENSES.txt", 0o644, others})
 	now := time.Now()
 	var out bytes.Buffer
 	if strings.HasPrefix(target, "windows/") {
